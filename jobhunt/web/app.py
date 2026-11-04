@@ -28,7 +28,7 @@ from .. import (achievements, adcheck, company, db, demo_board, hunt, llm, login
 from .. import ask as ask_mod
 from .. import browser as browser_mod
 from .. import settings as settings_mod
-from .. import fromlink, sites, statuscheck, workmode
+from .. import fromlink, sites, statuscheck, workmode, worddoc
 from ..extract import salary_range_monthly
 from ..sites import SITE_STATUS, apply_site
 
@@ -494,6 +494,7 @@ def create_app(port: int = 8765) -> FastAPI:
                     reject_why=db.reject_text(job), reqs=render.requirements(report_md), ad=adcheck.load(job),
                     ad_checkable=bool(adcheck.where(job)), ad_quick=adcheck.where(job) in adcheck.QUICK, ad_due=adcheck.due(job),
                     profile_changes=refresh.profile_changes(job, folder), letter_dated=letter_dated,
+                    word=worddoc.copies(folder) if job["folder"] else None, word_warning=worddoc.WARNING,
                     history=[l for l in (job.get("history") or "").splitlines() if l.strip()])
 
     @app.post("/jobs/{job_id}/state")
@@ -644,6 +645,24 @@ def create_app(port: int = 8765) -> FastAPI:
             return back(f"/jobs/{job_id}", err=f"Rebuild didn't finish: {hunt.runner.last_result}")
         return back(f"/jobs/{job_id}", msg=hunt.runner.last_result)
 
+    @app.post("/jobs/{job_id}/word")
+    def word_copies(job_id: int):
+        """Make Word copies of the resume and cover letter (no AI, a second or two). They replace older copies."""
+        job = db.get_job(job_id)
+        if not job:
+            return back("/", err="No such job.")
+        folder = paths.jobs_dir() / job["folder"] if job["folder"] else None
+        if not folder or not (folder / "resume.html").is_file():
+            return back(f"/jobs/{job_id}#word", err="This job has no resume to copy yet.")
+        try:
+            made = worddoc.make_copies(folder)
+        except OSError as e:  # most likely: the old copy is open in Word
+            return back(f"/jobs/{job_id}#word", err="Couldn't save the Word copies: close them in Word first, then "
+                                                     f"try again ({type(e).__name__}).")
+        db.add_history(job_id, "Made Word copies: " + ", ".join(made))
+        return back(f"/jobs/{job_id}#word", msg="Word copies made. Check them in Word before you send one: "
+                                                 "JobHunt itself still sends the PDFs.")
+
     @app.post("/jobs/{job_id}/company")
     def company_lookup(job_id: int):
         """Look up this job's company (again): a background task, so the page stays usable meanwhile."""
@@ -713,6 +732,9 @@ def create_app(port: int = 8765) -> FastAPI:
         fresh = {"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0", "Pragma": "no-cache", "Expires": "0"}
         if target.suffix == ".html":  # show the source as text; it's for editing, not for running here
             return PlainTextResponse(target.read_text(encoding="utf-8"), headers=fresh)
+        if target.suffix == ".docx":  # a Word copy: saved, not shown, under a name that says whose and for what
+            return FileResponse(str(target), headers=fresh, filename=worddoc.download_name(job, target.name),
+                                media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
         media = {".pdf": "application/pdf", ".md": "text/plain; charset=utf-8"}.get(target.suffix, "application/octet-stream")
         return FileResponse(str(target), media_type=media, content_disposition_type="inline", headers=fresh)
 

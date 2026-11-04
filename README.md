@@ -114,6 +114,9 @@ never sent to the AI as text.
    start date and answer-by date. A job marked **Needs you** says why JobHunt stopped,
    links to the fix (a missing screening answer, a login, a cap) and, where it can,
    offers *Try again*. The Notes box is yours; what JobHunt did is listed under it.
+   **Make Word copies** (under Files) saves the resume and cover letter as `.docx` for sending or editing
+   yourself (no AI). JobHunt itself always sends the PDFs; changes made in Word don't reach them, and Word may
+   break lines or pages a little differently, so check a copy before you send it.
 
 ### Job folder layout
 
@@ -125,6 +128,7 @@ data\jobs\2026-10-13_Lumen-Analytics_Backend-Software-Engineer-Python\
     match_report.md        requirement-by-requirement audit, gaps, score
     company.md             the company summary and the pages it came from
     apply_confirmation.pdf only after a confirmed submission
+    resume.docx, cover_letter.docx   Word copies, only when you press Make Word copies
 ```
 
 Edit `resume.html` or `cover_letter.html` in Notepad, then press *Rebuild PDFs*

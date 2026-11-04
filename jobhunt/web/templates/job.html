@@ -250,6 +250,20 @@
     employers, job titles and dates as your <a href="/profile">Profile</a> has them now, and dates the cover letter today if it hasn't been sent.
     Other wording stays: to change it, edit <span class="mono">resume.html</span> / <span class="mono">cover_letter.html</span> in the folder (Notepad is fine) first.</p>
   {% endif %}
+  {% if word is not none and (word.files or word.missing) %}
+  <div class="wordcopies mt3" id="word">
+    <h3 style="margin:0 0 6px">{{ icon("file-text", "sm") }}Word copies</h3>
+    {% if word.files %}
+    <div class="actions" style="margin-top:0">{% for f in word.files %}<a class="btn small" href="/files/{{ job.id }}/{{ f.name }}?v={{ f.version }}" download>{{ icon("download") }}{{ f.label }} (.docx)</a>{% endfor %}</div>
+    {% if word.stale %}<p class="hint" style="color:var(--warn, inherit)">{{ icon("triangle-alert", "sm") }}The PDFs were rebuilt or the HTML edited after these Word copies were made, so they may be out of date. Make them again to catch up (that replaces them, and any changes you made in them).</p>{% endif %}
+    {% endif %}
+    <form method="post" action="/jobs/{{ job.id }}/word" class="inline" data-busy="Making…"
+      data-confirm="{{ word_warning }}{% if word.files %} Making them again replaces the copies here, with any changes you made in them.{% endif %}"
+      data-confirm-title="Make Word copies?" data-confirm-ok="Make Word copies">
+      <button class="btn small {{ '' if word.files else 'ghost' }}">{{ icon("refresh-cw" if word.files else "file-text") }}{{ 'Make them again' if word.files else 'Make Word copies' }}</button></form>
+    <p class="hint mb0">{{ word_warning }}</p>
+  </div>
+  {% endif %}
   {% else %}
   <p class="muted mb0">No files yet.</p>
   {% endif %}

@@ -11,6 +11,7 @@ Folder layout (data/jobs/<date>_<Company>_<Role>/):
   cover_letter.pdf   tailored cover letter    (+ cover_letter.html)
   match_report.md    requirement-by-requirement audit, gaps, score
   apply_confirmation.pdf   only after a confirmed submission
+  resume.docx, cover_letter.docx   Word copies, only when you ask for them (worddoc.py)
 """
 import re
 from datetime import date, datetime
@@ -254,7 +255,8 @@ def _norm(s: str) -> str:
 def list_files(folder: Path) -> list[dict]:
     if not folder or not folder.exists():
         return []
-    order = {n: i for i, n in enumerate(PACKAGE_FILES + ["apply_confirmation.pdf", "resume.html", "cover_letter.html"])}
+    order = {n: i for i, n in enumerate(PACKAGE_FILES + ["apply_confirmation.pdf", "resume.docx", "cover_letter.docx",
+                                                        "resume.html", "cover_letter.html"])}
     files = [f for f in folder.iterdir() if f.is_file()]
     files.sort(key=lambda f: (order.get(f.name, 99), f.name))
     # version: changes whenever the file is rewritten, so a link with ?v=<version> never shows a stale copy
