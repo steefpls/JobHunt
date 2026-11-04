@@ -19,7 +19,7 @@ import time
 import traceback
 from datetime import datetime, timedelta
 
-from . import (adcheck, company, db, marketpay, profile, prompts, refresh, render, secrets_store,
+from . import (adcheck, company, db, fromlink, marketpay, profile, prompts, refresh, render, secrets_store,
                settings as settings_mod, sites, statuscheck, tuning)
 from .applyagent import ApplyAgent
 from .browser import BrowserBusy, BrowserSession
@@ -74,6 +74,7 @@ class Task:
         self.current_job = None
         self.llm = None
         self.listing_calls: dict = {}  # "listing:<url>" -> llm_calls row ids
+        self.result_job = None  # the job a finished task points at (Build from a link opens it)
 
     def log(self, message: str, level: str = "info", job_id=None) -> None:
         db.log_event(self.run_id, self.redact(message), level, job_id if job_id is not None else self.current_job)
@@ -108,9 +109,10 @@ def judge(task: Task, posting: Posting, scope_text: str, profile_text: str, expe
 
 
 def build_package(task: Task, browser: BrowserSession, posting: Posting, verdict: dict,
-                  ctx: SiteContext | None = None) -> int:
+                  ctx: SiteContext | None = None, reasons_heading: str = "Why it was picked") -> int:
     """Folder + tracker row + posting.pdf + tailored resume/cover letter + match report, then the company
-    summary (which can't fail the package: see company.py)."""
+    summary (which can't fail the package: see company.py). `reasons_heading` titles the fit check's reasons in
+    the match report (a job built from a link wasn't picked by a hunt)."""
     t0 = time.monotonic()
     contact = profile.load_contact()
     profile_text = profile.load_profile()
@@ -161,7 +163,7 @@ def build_package(task: Task, browser: BrowserSession, posting: Posting, verdict
         browser.render_pdf(c_html, folder / "cover_letter.pdf")
         (folder / "match_report.md").write_text(
             render.match_report_md(posting.company, posting.title, data.get("match_report") or {}, warnings,
-                                   verdict.get("reasons")), encoding="utf-8")
+                                   verdict.get("reasons"), reasons_heading), encoding="utf-8")
         for w in warnings:
             task.log(w, "warn")
         note = "Package ready, waiting for your approval." if not warnings else "Package ready - see warnings in the match report."
@@ -880,7 +882,7 @@ def run_status_check(task: Task) -> str:
 
 
 TASKS = {"hunt": run_hunt, "apply": run_apply, "profile": run_profile, "scope": run_scope,
-         "rebuild": run_rebuild_pdfs, "company": run_company, "replies": run_status_check}
+         "rebuild": run_rebuild_pdfs, "company": run_company, "replies": run_status_check, "link": fromlink.run}
 
 
 # ── the background runner ─────────────────────────────────────────────
@@ -951,7 +953,7 @@ class Runner:
         meter = t.meter.snapshot() if t else None
         return {"busy": self.busy, "kind": t.kind if t else None, "run_id": t.run_id if t else None,
                 "current_job": t.current_job if t else None, "job_id": t.params.get("job_id") if t else None,
-                "meter": meter, "last_result": self.last_result,
+                "meter": meter, "last_result": self.last_result, "result_job": t.result_job if t else None,
                 "last_kind": self.last_kind, "last_status": self.last_status}
 
 

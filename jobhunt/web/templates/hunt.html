@@ -106,6 +106,39 @@
   </div>
 </div>
 
+<div class="card mt5" id="fromlink" style="max-width:760px">
+  <h2>{{ icon("external-link") }}Build from a link</h2>
+  <p class="hint mt0">Found a job yourself? Paste its link: JobHunt reads that one posting and builds its package
+    (resume, cover letter, match report, company summary and market pay), with a fit check against your preferences.
+    Nothing is sent: it waits for you like any package. Works with JobStreet, LinkedIn, MyCareersFuture and Indeed
+    links, and most company careers pages.</p>
+  <form method="post" action="/hunt/link" data-busy="Starting…">
+    <label for="f_link">Job link</label>
+    <input type="url" id="f_link" name="url" required placeholder="https://sg.jobstreet.com/job/12345678" autocomplete="off">
+    <details class="nice mt2"><summary>Page won't read? Paste the job instead</summary>
+      <p class="hint">For a page behind a login or a robot check: copy the job's description from the page into the
+        box below and type its company and title. Then JobHunt doesn't load the page at all; the link is kept as the
+        place to apply.</p>
+      <label for="f_ltext">Job text</label>
+      <textarea id="f_ltext" name="text" class="plain" style="min-height:120px" maxlength="30000"
+        placeholder="The job description, as it reads on the page"></textarea>
+      <div class="grid two">
+        <div><label for="f_lco">Company</label><input type="text" id="f_lco" name="company" maxlength="200"></div>
+        <div><label for="f_ltitle">Job title</label><input type="text" id="f_ltitle" name="title" maxlength="200"></div>
+      </div>
+      <p class="hint mb0">A company or title typed here also corrects what JobHunt reads from a page.</p>
+    </details>
+    {% if link_missing %}
+    <div class="notice todo mt2">{{ icon("list-checks") }}<div class="body"><b>Before you can build from a link</b>
+      <ul>{% for what, href in link_missing %}<li><a href="{{ href }}">{{ what }}</a></li>{% endfor %}</ul></div></div>
+    {% endif %}
+    <div class="runbar">
+      <button class="btn primary" id="linkBtn" data-ready="{{ 0 if link_missing else 1 }}" {{ 'disabled' if status.busy or link_missing }}>{{ icon("sparkles") }}Build package</button>
+      <span class="hint" style="margin:0">About a minute: one fit check, one tailoring call, one company summary.</span>
+    </div>
+  </form>
+</div>
+
 {% if ready %}
 <h2 class="section-title mt5" id="approve">{{ icon("circle-dot") }}Waiting for your approval <span class="count">{{ ready|length }}</span></h2>
 <p class="hint mt0">Review each package, then approve it, or apply yourself where the site needs you.</p>

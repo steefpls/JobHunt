@@ -42,12 +42,22 @@
         + ` · $${j.cost_usd.toFixed(4)}` : 'No job in progress.';
       $('stopBtn').disabled = !s.busy;
       $('startBtn').disabled = s.busy || !READY;
+      const linkBtn = $('linkBtn');
+      if (linkBtn) linkBtn.disabled = s.busy || linkBtn.dataset.ready !== '1';
       if (wasBusy && !s.busy) {
         // Building the profile, drafting the scope or checking for replies: go back to that page with the result.
         const back = {profile: '/profile', scope: '/scope', replies: '/'}[s.last_kind];
         if (back) {
           const key = s.last_status === 'done' ? 'msg' : 'err';
           location.replace(back + '?' + key + '=' + encodeURIComponent(s.last_result || 'Finished.'));
+          return;
+        }
+        // Build from a link: open the job it built (or the one you already had); a problem stays here, by the form.
+        if (s.last_kind === 'link') {
+          const key = s.last_status === 'done' ? 'msg' : 'err';
+          const where = s.result_job ? '/jobs/' + s.result_job : '/hunt';
+          location.replace(where + '?' + key + '=' + encodeURIComponent(s.last_result || 'Finished.')
+                           + (s.result_job ? '' : '#fromlink'));
           return;
         }
         // The run ended: show the new packages (a navigation, so the page cross-fades instead of blinking)

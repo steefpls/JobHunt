@@ -101,6 +101,12 @@ never sent to the AI as text.
    once you pick sites yourself, your choice is kept. The estimate shows tokens, cost and expected speed before you start.
    When a hunt finishes, the Hunt page says what it found and how many packages are
    waiting for your approval (the browser tab shows that number too).
+   **Build from a link** (below the hunt) builds the package for one job you found yourself: paste its
+   JobStreet, LinkedIn, MyCareersFuture or Indeed link, or a company careers page. It runs the hunt's fit check
+   (the match report says how well it fits, and builds it even when it says it doesn't), then the usual package,
+   company summary and market pay, and opens the job when it's done. A page behind a login or a robot check: paste
+   the job's text with its company and title instead, and no page is loaded. Indeed shows a job's own page only
+   when you're logged in to Indeed on Accounts. A job you already have is opened, not built twice.
 5. **Dashboard**: every package, with the ones waiting for your approval at the top,
    each with a one-line note on the company (what it does, where, how big).
    Open one to see the company summary first, preview the PDFs and match report, approve it, open its folder, or set

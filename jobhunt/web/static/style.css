@@ -269,7 +269,7 @@ label.check { font-weight: 400; display: flex; gap: 10px; align-items: center; m
 label.check input { width: 16px; height: 16px; accent-color: var(--brand); flex: 0 0 auto; margin: 0; }
 fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 legend { font-weight: 600; font-size: var(--fs-sm); padding: 0; margin: var(--sp-3) 0 var(--sp-1); }
-input[type=text], input[type=email], input[type=password], input[type=number], input[type=tel], input[type=date], select, textarea {
+input[type=text], input[type=email], input[type=password], input[type=number], input[type=tel], input[type=url], input[type=date], select, textarea {
   width: 100%; padding: 8px 11px; min-height: 38px; border: 1px solid var(--field-line); border-radius: var(--radius-sm); font: inherit;
   background: var(--field); color: var(--ink);
   transition: border-color var(--dur-fast) var(--ease-ios), box-shadow var(--dur-fast) var(--ease-ios); }

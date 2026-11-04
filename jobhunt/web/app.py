@@ -28,7 +28,7 @@ from .. import (achievements, adcheck, company, db, demo_board, hunt, llm, login
 from .. import ask as ask_mod
 from .. import browser as browser_mod
 from .. import settings as settings_mod
-from .. import sites, statuscheck, workmode
+from .. import fromlink, sites, statuscheck, workmode
 from ..extract import salary_range_monthly
 from ..sites import SITE_STATUS, apply_site
 
@@ -165,7 +165,8 @@ STATE_ICONS = {"Ready": "circle-dot", "Needs you": "hand", "Applied": "send", "I
 BUSY_TEXT = {"hunt": "A hunt is running", "apply": "JobHunt is sending an application",
              "profile": "Your profile is being built", "scope": "Your search scope is being drafted",
              "rebuild": "PDFs are being rebuilt", "company": "A company is being looked up",
-             "replies": "Indeed and JobStreet are being checked for replies"}
+             "replies": "Indeed and JobStreet are being checked for replies",
+             "link": "A package is being built from your link"}
 
 
 def busy_text(status: dict) -> str:
@@ -1074,7 +1075,8 @@ def create_app(port: int = 8765) -> FastAPI:
                     last_hunt_ready=db.count_jobs(last_hunt["id"], "Ready") if last_hunt else 0,
                     last_hunt_built=db.count_jobs(last_hunt["id"]) if last_hunt else 0,
                     site_stats=_site_stats(last_hunt), stat_names=hunt.SiteStats.NAMES,
-                    floor=profile.salary_floor(), keywords=[k for k in s["scope"].get("keywords", []) if k.strip()])
+                    floor=profile.salary_floor(), keywords=[k for k in s["scope"].get("keywords", []) if k.strip()],
+                    link_missing=fromlink.readiness(s))
 
     @app.post("/hunt/start")
     async def hunt_start(request: Request):
@@ -1100,6 +1102,33 @@ def create_app(port: int = 8765) -> FastAPI:
         except RuntimeError as e:
             return back("/hunt", err=str(e))
         return back("/hunt", msg="Hunt started.")
+
+    @app.post("/hunt/link")
+    async def hunt_link(request: Request):
+        """Build a package from one job's link (or its pasted text): a background task, followed on this page."""
+        form = await request.form()
+        url = str(form.get("url") or "").strip()
+        params = {"url": url, "text": str(form.get("text") or "")[:fromlink.MAX_PASTED],
+                  "company": str(form.get("company") or "")[:200], "title": str(form.get("title") or "")[:200]}
+        if not url:
+            return back("/hunt#fromlink", err="Paste the job's link first.")
+        try:
+            fromlink.recognise(url, settings_mod.load())
+        except fromlink.LinkProblem as e:
+            return back("/hunt#fromlink", err=str(e))
+        if params["text"].strip() and not (params["company"].strip() and params["title"].strip()):
+            return back("/hunt#fromlink", err="With pasted job text, also type the company and the job title.")
+        missing = fromlink.readiness(settings_mod.load())
+        if missing:
+            return back("/hunt#fromlink", err="Before a package can be built: "
+                        + "; ".join(w[0].lower() + w[1:] for w, _ in missing) + ".")
+        if profile_busy_reason():
+            return back("/hunt#fromlink", err=profile_busy_reason())
+        try:
+            hunt.runner.start("link", params)
+        except RuntimeError as e:
+            return back("/hunt#fromlink", err=str(e))
+        return back("/hunt", msg="Building a package from your link: follow it here.")
 
     @app.post("/hunt/stop")
     def hunt_stop():

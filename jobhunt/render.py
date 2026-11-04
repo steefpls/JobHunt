@@ -169,7 +169,8 @@ def posting_html(posting) -> str:
     return _env.get_template("posting.html.j2").render(p=posting, captured=datetime.now().strftime("%Y-%m-%d %H:%M"))
 
 
-def match_report_md(company: str, role: str, mr: dict, warnings: list[str], filter_reasons: list[str] | None = None) -> str:
+def match_report_md(company: str, role: str, mr: dict, warnings: list[str], filter_reasons: list[str] | None = None,
+                    reasons_heading: str = "Why it was picked") -> str:
     mr = mr or {}
     lines = [f"# Match report - {company} · {role}", ""]
     if warnings:
@@ -184,7 +185,7 @@ def match_report_md(company: str, role: str, mr: dict, warnings: list[str], filt
                        ("Gaps (requirements you don't fully meet - NOT invented in the resume)", "gaps")):
         lines += ["", f"## {title}"] + [f"- {x}" for x in _as_list(mr.get(key))] + ([] if mr.get(key) else ["- (none)"])
     if filter_reasons:
-        lines += ["", "## Why it was picked"] + [f"- {x}" for x in filter_reasons]
+        lines += ["", f"## {reasons_heading}"] + [f"- {x}" for x in filter_reasons]
     score = mr.get("score", "?")
     lines += ["", f"## Tailoring score: {score}/10 - {mr.get('score_reason', '')}", ""]
     return "\n".join(lines)

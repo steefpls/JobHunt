@@ -415,6 +415,36 @@ def duplicate_of(url: str, company: str, role: str, salary: str = "", apply_url:
                  and not _pay_differs(salary, r["salary"])), None)
 
 
+def tracked_job(url: str, company: str = "", role: str = "", salary: str = "", apply_url: str = "") -> dict | None:
+    """The job in the tracker that this one is (its link, where its Apply button leads, or the same company
+    and title unless the pay says they're two ads), or None. Unlike duplicate_of, jobs a hunt only judged
+    don't count, nor does one whose package failed (state Error): building from a link is your own choice, so
+    only a package you already have stops it."""
+    links = _same_ad_links(url, apply_url)
+    if links:
+        marks = ",".join("?" * len(links))
+        rows = _query(f"SELECT * FROM jobs WHERE state != 'Error' AND (url IN ({marks}) OR "
+                      f"(apply_url IN ({marks}) AND apply_url != '')) ORDER BY id DESC LIMIT 1", (*links, *links))
+        if rows:
+            return rows[0]
+    key, title = company_key(company), title_key(role)
+    if not key or not title:
+        return None
+    return next((r for r in _query("SELECT * FROM jobs WHERE company != '' AND state != 'Error' ORDER BY id DESC")
+                 if company_key(r["company"]) == key and title_key(r["role"]) == title
+                 and not _pay_differs(salary, r["salary"])), None)
+
+
+def retire_failed(url: str) -> list[int]:
+    """A job whose package failed (state Error) gives up its link, so the same job can be built again (a link
+    names one tracker row). It stays in the tracker, its link marked '#failed-<id>'. Returns the jobs retired."""
+    rows = _query("SELECT id FROM jobs WHERE url = ? AND state = 'Error'", (url,))
+    for r in rows:
+        _exec("UPDATE jobs SET url = ? WHERE id = ?", (f"{url.split('#')[0]}#failed-{r['id']}", r["id"]))
+        add_history(r["id"], "Built again from the same link; this failed try is kept for its history.")
+    return [r["id"] for r in rows]
+
+
 def is_duplicate(url: str, company: str, role: str, salary: str = "", apply_url: str = "") -> bool:
     """Same URL, or the same job already tracked or judged (even from another job site): see duplicate_of."""
     return duplicate_of(url, company, role, salary, apply_url) is not None
