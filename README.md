@@ -1,10 +1,12 @@
-# JobHunt (Windows app)
+# JobHunt (with native Unbrowse & password manager vault)
 
-JobHunt finds jobs on Singapore job boards, decides which ones fit you, and for
-each match builds a tailored application package: a Harvard-style resume, a
-cover letter, a match report and a PDF copy of the posting. When you approve a
-package (or turn on auto-submit), it can fill in the application form for you.
-Everything runs on your own PC in a local web page.
+JobHunt finds jobs across **25 job sources** (Singapore/APAC boards, startup & remote tech boards,
+direct Greenhouse/Lever/Ashby company boards, and any custom careers URL learned via **Unbrowse**),
+decides which ones fit you, and for each match builds a tailored application package: a Harvard-style
+resume, a cover letter, a match report and a PDF copy of the posting. When you approve a package
+(or turn on auto-submit), it fills in the application form for you using your local **Unbrowse**
+browser and encrypted **password manager vault** (or falls back to the built-in browser and OS keyring).
+Everything runs on your own computer (macOS, Linux, or Windows) in a local web page.
 
 ## Credit
 
@@ -29,6 +31,14 @@ rebuild publicly.
 | Auto-applied by default | **Draft mode by default**: nothing is sent until you press *Approve & apply*. |
 
 ## Install
+
+### macOS & Linux
+
+1. Install and start [Unbrowse](https://unbrowse.ai/#install) for direct first-party API routes, per-site sessions, and the local encrypted password manager vault (optional — JobHunt falls back automatically to its built-in browser when Unbrowse isn't running).
+2. Run **`./setup.sh`** (creates `.venv`, installs dependencies + the official `unbrowse` Python SDK from `unbrowse-ai/unbrowse-core`, and installs headless Chromium for PDF rendering).
+3. Run **`./run.sh`**. Your browser opens at `http://127.0.0.1:8765`.
+
+### Windows
 
 1. Unzip the folder anywhere (for example `Documents\JobHunt`).
 2. Double-click **`setup.bat`**. It:
@@ -145,7 +155,21 @@ Everything personal (profile, CVs, tracker, job folders, browser profile) is in
 | MyCareersFuture | public job-search API | search tested live (Oct 2026). Applying needs Singpass, so these jobs are handed to you. |
 | JobStreet | reads pages in the browser | search, postings and salaries tested live (Oct 2026). A search card whose pay tops out below your expected salary is skipped without opening it. |
 | LinkedIn | public guest job pages | search and postings tested live without logging in (Oct 2026). LinkedIn often answers "too many requests" (HTTP 429): the hunt waits 45 seconds and tries once more. If LinkedIn shows a sign-in wall, the hunt skips it for that run. |
-| Indeed | reads the search page in the browser, then clicks each job card to read its description | search and descriptions tested live without logging in (Oct 2026). Logged out you get page 1 (15 newest jobs) per keyword; logging in to Indeed on the Accounts page allows more pages. Indeed turns away hidden browsers, so with Indeed ticked the hunt's browser opens as a minimized window. If Indeed shows "Verify you are human", the hunt skips Indeed for that run and says how to tick it yourself (Accounts → Log in next to Indeed). A job whose Apply button leaves Indeed ("Apply on company site") opens the company's own page from Open apply page (Open posting stays the Indeed page); one Indeed got from MyCareersFuture opens its MyCareersFuture page and is handed to you, like any MyCareersFuture job. Jobs saved before Oct 16, 2026 keep the Indeed link. |
+| Indeed | reads the search page via Unbrowse (or minimized browser fallback) | search, descriptions and route-first fetch supported. Logged out you get page 1 (15 newest jobs) per keyword; importing your Indeed session on Connections allows more pages. |
+| Glints, NodeFlair, FastJobs, foundit, eFinancialCareers, Glassdoor, Careers@Gov | Unbrowse first-party route learning + structured HTML/JSON fallback | SG & APAC boards (Glints parses embedded `__NEXT_DATA__` directly; JS/bot-gated boards auto-learn via Unbrowse). |
+| Wellfound, YC Work at a Startup | Unbrowse route learning + HTML fallback | Startup boards with equity & salary ranges. |
+| HN Who is Hiring, Remotive, RemoteOK, Himalayas, Jobicy, We Work Remotely, Arbeitnow | Open JSON/RSS feeds + Unbrowse route replay | Fast structured remote, startup & visa-sponsored tech feeds. |
+| Greenhouse, Lever, Ashby | Direct company ATS JSON APIs + Unbrowse | Configurable company slug watchlists on **Preferences → Direct company ATS boards**. |
+| Custom job boards (`unbrowse_custom`) | Unbrowse route learning | Add any public job board or careers search URL template (`{query}`, `{location}`) on **Preferences**. |
+
+### Password manager vault (Unbrowse)
+
+On **Connections → Password manager vault**, JobHunt wires directly into your local encrypted Unbrowse vault (plus bridged macOS Login Keychain logins when running on macOS):
+
+- **Zero plaintext in agent code or prompts:** applications use opaque references (`vault:<site>:<account>`, `vault:code:<site>:<account>` for TOTP 2-step codes, `vault:new:<site>:<account>` for unique generated passwords on sign-up when *Allow creating new accounts* is enabled, and `vault:ask:<site>:<account>`). `vault_reveal` is blocked by code.
+- **Fail-closed domain scoping:** every vault reference is checked against the active page's registrable domain, blocked mailbox/local hosts, per-site blocklist policy (`vault_policy.blocked_sites`), and input field type before sending to the node. Control-plane invariants are modeled in `spec/app/unbrowse_vault_apply.qnt`.
+- **CSV import & migration:** upload or paste CSV exports from **1Password, Bitwarden, Apple Passwords, Chrome, Edge, Firefox, LastPass, or Dashlane**, or copy existing legacy OS-keyring logins into the vault in one click.
+- **One-click per-site session import:** import cookies for one job board at a time from your real browser without sweeping unrelated websites, or sign in inside the Unbrowse window (`ask_owner`). Human checks and CAPTCHAs are always handed to you — never bypassed.
 
 Pacing: 4–9 seconds between page loads and at most 15 applications per hour
 per site by default (Settings).

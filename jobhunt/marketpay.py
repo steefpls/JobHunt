@@ -45,6 +45,31 @@ def http_post(url: str, body: dict, timeout: float = 20) -> dict:
         return r.json()
 
 
+_DEFAULT_HTTP_POST = http_post
+
+
+def _unbrowse_mcf_search(query: str) -> dict | None:
+    if http_post is not _DEFAULT_HTTP_POST:
+        return None
+    try:
+        from . import unbrowse_client
+        rt = unbrowse_client.get_runtime(timeout=20.0)
+        if not rt.enabled or not rt.is_reachable(timeout=0.8):
+            return None
+        res = rt.do(
+            "search MyCareersFuture Singapore jobs with salaries",
+            url=f"{SEARCH_PAGE}?search={quote(query)}",
+            inputs={"search": query},
+            browser="never",
+        )
+        data = res.get("data")
+        if res.get("ok") and isinstance(data, dict) and isinstance(data.get("results"), list):
+            return data
+    except Exception:
+        return None
+    return None
+
+
 def _words(title: str) -> list[str]:
     title = re.sub(r"\(.*?\)|\[.*?\]", " ", title.lower())
     title = re.split(r"\s+[-–|/]\s+|\s*@\s*", title)[0]  # "Backend Engineer - TikTok Search": the job, not the team
@@ -82,7 +107,7 @@ def _search(query: str) -> list[dict]:
     hit = cache.get(query)
     if hit and time.time() - hit.get("at", 0) < KEEP_S:
         return hit["ads"]
-    data = http_post(f"{SEARCH_URL}?limit=100&page=0", {"search": query})
+    data = _unbrowse_mcf_search(query) or http_post(f"{SEARCH_URL}?limit=100&page=0", {"search": query})
     ads = []
     for r in data.get("results") or []:
         sal = r.get("salary") or {}

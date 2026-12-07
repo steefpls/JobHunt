@@ -34,5 +34,28 @@ def main(urls: list[str]) -> None:
             pass
 
 
+def open_via_unbrowse(url: str, label: str = "") -> str:
+    """Open ``url`` in the Unbrowse app window and wait for the owner to sign in."""
+    from urllib.parse import urlparse
+    from . import unbrowse_client
+    rt = unbrowse_client.get_runtime(timeout=330.0)
+    host = (urlparse(url).hostname or "").lower()
+    b = rt.browser(goal=f"sign in to {label or host}", site=host)
+    if b is None:
+        raise RuntimeError("Unbrowse is not connected.")
+    try:
+        b.open(url)
+        rep = b.ask_owner(f"Sign in to {label or host} so JobHunt can use your session.", timeout_s=300)
+        return str(getattr(rep, "owner", "") or "no_answer")
+    finally:
+        try:
+            b.close()
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    if len(sys.argv) >= 3 and sys.argv[1] == "--unbrowse":
+        open_via_unbrowse(sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "")
+    else:
+        main(sys.argv[1:])

@@ -1,0 +1,26 @@
+{
+  "claim": "Real Chromium UI renders Unbrowse, password manager vault, and expanded job sources on desktop and mobile with 0 errors, 0 overflow, strict CSP, and no leaked secrets or jargon",
+  "test": [
+    ".venv/bin/python",
+    ".contracts/regressions/test_surface_ui.py"
+  ],
+  "requires": [
+    "unbrowse-jobhunt-behavioral"
+  ],
+  "uses_evidence_from": [
+    "unbrowse-jobhunt-behavioral"
+  ],
+  "inputs": [
+    "jobhunt/web/**/*"
+  ],
+  "role": "surface",
+  "against": "04b94152",
+  "verifier_inputs": [
+    ".contracts/regressions/test_surface_ui.py"
+  ],
+  "qualified": {
+    "at": "2026-12-07T09:42:17.886670+00:00",
+    "by": "pre-work",
+    "exit": 1
+  }
+}

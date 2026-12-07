@@ -1,0 +1,47 @@
+# Branch rules enforced on pull requests: main takes a release/* branch alone,
+# and release/* branches take fix: pull requests alone.
+name: main-source-guard
+
+on:
+  pull_request:
+    branches: [main, "release/**"]
+    types: [opened, edited, synchronize, reopened]
+
+concurrency:
+  group: main-source-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  guard:
+    name: Only release branches may merge into main
+    if: ${{ github.base_ref == 'main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          HEAD: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          if [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+            echo "::error::main only accepts same-repo release/* branches, not fork $HEAD_REPO:$HEAD"
+            exit 1
+          fi
+          case "$HEAD" in
+            release/*) echo "ok" ;;
+            *) echo "::error::main only accepts release/* branches, not $HEAD"; exit 1 ;;
+          esac
+
+  fixes-only:
+    name: A release branch takes fixes alone
+    if: ${{ startsWith(github.base_ref, 'release/') }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          case "$TITLE" in
+            fix:* | "fix("*) echo "ok" ;;
+            *) echo "::error::a release branch is feature-locked: its pull requests are titled fix: …, not \"$TITLE\""; exit 1 ;;
+          esac

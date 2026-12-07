@@ -39,6 +39,26 @@ def http_get(url: str, params: dict | None = None, headers: dict | None = None, 
         return r.status_code, r.text
 
 
+_DEFAULT_HTTP_GET = http_get
+
+
+def _unbrowse_do_if_live(goal: str, url: str, *, fields=None):
+    """Try Unbrowse first-party route lookup when ``http_get`` isn't swapped by tests and the node is running."""
+    if http_get is not _DEFAULT_HTTP_GET:
+        return None
+    try:
+        from . import unbrowse_client
+        rt = unbrowse_client.get_runtime(timeout=25.0)
+        if not rt.enabled or not rt.is_reachable(timeout=0.8):
+            return None
+        res = rt.do(goal, url=url, browser="never", fields=fields)
+        if res.get("ok") and res.get("data") is not None:
+            return res["data"]
+    except Exception:
+        return None
+    return None
+
+
 _last_call: dict = {}
 _last_lock = threading.Lock()
 
@@ -304,7 +324,21 @@ def parse_ddg(html: str) -> list[tuple[str, str]]:
 
 
 def web_search(company: str, stop_event=None) -> list[tuple[str, str]]:
-    status, body = polite_get(DDG_HTML, params={"q": search_query(company), "kl": "sg-en"},
+    from urllib.parse import quote_plus
+    q = search_query(company)
+    # Prefer Unbrowse route when the local node has one (avoids DuckDuckGo HTML bot blocks).
+    udata = _unbrowse_do_if_live("search web results", f"https://www.google.com/search?q={quote_plus(q)}")
+    if udata is not None:
+        from . import unbrowse_client
+        found = []
+        for rec in unbrowse_client.extract_records(udata):
+            href = str(rec.get("url") or rec.get("link") or rec.get("href") or "").strip()
+            title = clean_whitespace(str(rec.get("title") or rec.get("name") or ""))
+            if href.startswith(("http://", "https://")) and "google.com/" not in href:
+                found.append((href, title))
+        if found:
+            return found
+    status, body = polite_get(DDG_HTML, params={"q": q, "kl": "sg-en"},
                               headers={"Accept": "text/html", "Accept-Language": "en-SG,en;q=0.8"},
                               stop_event=stop_event)
     if status in (202, 403, 429) or (_CHALLENGE.search(body or "") and "result__a" not in (body or "")):

@@ -800,3 +800,24 @@ details.sitestats > summary { cursor: pointer; font-weight: 600; font-size: var(
 .kwlist li .kw { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kwlist li .muted { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .kwlist li.dud .kw { color: var(--muted); }
+
+/* Unbrowse vault & grouped job sources */
+.statpills { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; }
+.vaultbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0; }
+.vaultsearch { flex: 1 1 260px; min-width: 0; }
+.vaultsearch input[type=search] { width: 100%; box-sizing: border-box; font: inherit; color: var(--ink);
+  background: var(--field); border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  padding: 8px 11px; min-height: 38px; }
+.sitegroup { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.sitegroup:first-of-type { margin-top: 4px; padding-top: 0; border-top: 0; }
+.sitegroup-head { font-size: var(--fs-sm); color: var(--muted); margin-bottom: 6px; }
+.grid.three-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--sp-3); }
+.wrapurl { word-break: break-all; font-size: var(--fs-sm); }
+.card .row { flex-wrap: wrap; }
+.card .row > div { flex: 1 1 180px; min-width: 0; }
+@media (max-width: 640px) {
+  .card .row { flex-direction: column; align-items: stretch; }
+  .card .row > div { flex: 1 1 auto !important; width: 100%; }
+  .statustable td.nowrap, td.nowrap { white-space: normal; }
+  .statustable td.right form.inline { margin: 2px 0; }
+}

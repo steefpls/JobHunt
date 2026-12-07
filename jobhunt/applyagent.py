@@ -271,11 +271,16 @@ TOOLS = [
     {"name": "set_checkbox", "description": "Tick or untick a checkbox.",
      "parameters": {"type": "object", "properties": {"element": {"type": "string"}, "checked": {"type": "boolean"}},
                     "required": ["element", "checked"]}},
-    {"name": "type_secret", "description": "Type a saved login's username or password into a field. You only give the "
-     "login name; the value is typed by the app and you never see it.",
+    {"name": "type_secret", "description": "Type a saved login or password-manager vault reference into a field. "
+     "Pass the login name or opaque vault ref (vault:<site>:<account>). For 2-step authenticator codes saved in the "
+     "vault use field='code'. For sign-up when allowed use field='new_password'. Values are never shown to you.",
      "parameters": {"type": "object", "properties": {"element": {"type": "string"}, "login": {"type": "string"},
-                                                     "field": {"type": "string", "enum": ["username", "password"]}},
+                                                     "field": {"type": "string",
+                                                               "enum": ["username", "password", "code", "new_password", "ask_password"]}},
                     "required": ["element", "login", "field"]}},
+    {"name": "ask_owner", "description": "Pause and show this page to the candidate in Unbrowse when only a person "
+     "can complete the step (a human check, a one-time code not in the vault, or signing in to an unsaved account).",
+     "parameters": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]}},
     {"name": "upload_file", "description": "Attach the tailored resume or cover letter PDF to a file input.",
      "parameters": {"type": "object", "properties": {"element": {"type": "string"},
                                                      "file": {"type": "string", "enum": ["resume", "cover_letter"]}},
@@ -309,7 +314,7 @@ class ApplyResult:
 class ApplyAgent:
     def __init__(self, *, browser, llm, settings: dict, contact: dict, profile_text: str, job: dict, folder: Path,
                  screening: dict | None = None, redactor=None, stop_event=None, log=None, secret_getter=None,
-                 sleep=None):
+                 sleep=None, vault_manager=None, unbrowse_runtime=None, driver=None):
         self.browser = browser
         self.llm = llm
         self.settings = settings
@@ -324,6 +329,10 @@ class ApplyAgent:
         self.get_secret = secret_getter or secrets_store.get_secret
         self.sleep = sleep or self._pause
         self.logins = settings.get("logins", [])
+        self.vault_manager = vault_manager
+        self.unbrowse_runtime = unbrowse_runtime
+        self._driver = driver
+        self._active_driver = None
         self.refs: dict = {}
         self.action_log: list[str] = []
         self.clicked_since_fill = False
@@ -502,6 +511,9 @@ class ApplyAgent:
             return f"set \"{el['label']}\" to {bool(args.get('checked'))}"
         if name == "type_secret":
             return self._type_secret(args)
+        if name == "ask_owner":
+            why = str(args.get("reason") or "This step needs you to finish it on the page.").strip()[:240]
+            raise NeedsHuman(why, kind="verify")
         if name == "upload_file":
             loc, el = self._locator(args.get("element", ""))
             which = args.get("file")
@@ -568,7 +580,10 @@ class ApplyAgent:
         return f"chose \"{best[:80]}\" in \"{el['label']}\""
 
     def _type_secret(self, args: dict) -> str:
-        login_name, fld = args.get("login", ""), args.get("field", "")
+        login_name, fld = str(args.get("login", "")), str(args.get("field", ""))
+        if login_name.startswith("vault:") or fld in ("code", "new_password", "ask_password"):
+            # Never read plaintext vault passwords into Playwright fallback: fail closed.
+            raise ToolError("vault references require Unbrowse so passwords never leave the vault")
         login = next((l for l in self.logins if l["name"] == login_name), None)
         if not login:
             raise ToolError(f"no saved login called {login_name!r}")
@@ -713,8 +728,403 @@ class ApplyAgent:
         self.action_log.append(f"step {step}: STOPPED: human check page")
         return ApplyResult("needs_you", summary, url, step - 1, None, self.action_log, kind="verify")
 
+    def _use_unbrowse(self, start_url: str) -> bool:
+        if self._driver is not None:
+            return True
+        rt = self.unbrowse_runtime
+        if rt is None or not getattr(rt, "enabled", False):
+            return False
+        u = urlparse(start_url or "")
+        if u.scheme not in ("http", "https") or is_local_host(u.hostname or ""):
+            return False
+        try:
+            return bool(rt.is_reachable())
+        except Exception:
+            return False
+
+    def _vault_for_url(self, url: str) -> list[dict]:
+        vm = self.vault_manager
+        if vm is None:
+            return []
+        if not ((self.settings.get("unbrowse") or {}).get("vault_enabled", True)):
+            return []
+        host = (urlparse(url or "").hostname or "").lower()
+        try:
+            return vm.logins_for_host(host)
+        except Exception:
+            return []
+
+    def _canonical_vault_ref(self, login_name: str, fld: str, current_url: str) -> str:
+        from . import vault as vault_mod
+        parsed = vault_mod.parse_vault_ref(login_name)
+        if parsed:
+            mode, v_site, v_acct = parsed
+            if fld == "code":
+                return f"vault:code:{v_site}:{v_acct}"
+            if fld == "new_password":
+                return f"vault:new:{v_site}:{v_acct}"
+            if fld == "ask_password":
+                return f"vault:ask:{v_site}:{v_acct}"
+            if fld == "password" and mode == "login":
+                return f"vault:{v_site}:{v_acct}"
+            if fld == "password" and mode in ("new", "ask"):
+                return f"vault:{mode}:{v_site}:{v_acct}"
+            return login_name
+        host = site_of(urlparse(current_url or "").hostname or "")
+        acct = (self.contact.get("email") or login_name or "").strip()
+        if fld == "new_password" and host and acct:
+            return f"vault:new:{host}:{acct}"
+        if fld == "ask_password" and host and acct:
+            return f"vault:ask:{host}:{acct}"
+        return login_name
+
+    def _owner_can_help(self) -> bool:
+        if not ((self.settings.get("unbrowse") or {}).get("ask_owner_on_apply", True)):
+            return False
+        rt = self.unbrowse_runtime
+        if rt is None:
+            return False
+        try:
+            st = rt.status()
+            return st.get("owner_mode") in ("watching", "can_open")
+        except Exception:
+            return False
+
+    def _run_unbrowse_tool(self, driver, name: str, args: dict) -> str:
+        from . import vault as vault_mod
+        allow_reg = bool((self.settings.get("apply") or {}).get("allow_register", False))
+        ref_id = str(args.get("element", ""))
+
+        def _get_el() -> dict:
+            if ref_id not in self.refs:
+                raise ToolError(f"no element {ref_id} on this page (the page may have changed)")
+            return self.refs[ref_id][1]
+
+        if name in ("click", "fill", "set_checkbox", "select_option") and ref_id in self.refs and self.refs[ref_id][1].get("captcha"):
+            if self._owner_can_help():
+                outcome = driver.ask_owner("Please complete the human check on this application form.")
+                if outcome == "done":
+                    return "owner completed the human check"
+            raise NeedsHuman(
+                "The form has a captcha (an \"I am human\" check) that only you can do, so JobHunt "
+                "stopped there. Open the apply page, fill it in and tick the check yourself, then press I applied.",
+                kind="verify",
+            )
+        if name == "ask_owner":
+            why = str(args.get("reason") or "Please complete this step on the application page.").strip()[:240]
+            if self._owner_can_help():
+                outcome = driver.ask_owner(why)
+                if outcome == "done":
+                    return f"owner finished: {why[:80]}"
+                raise NeedsHuman(f"Handed to you ({outcome}): {why}", kind="verify")
+            raise NeedsHuman(why, kind="verify")
+        if name == "click":
+            el = _get_el()
+            self._check_screening(el)
+            if el["kind"] in BUTTONISH:
+                self.texts_before_clicks.append(_norm(driver.page_text()))
+            driver.click(el["selector"])
+            self.clicked_since_fill = True
+            return f"clicked {el['kind']} \"{el['label']}\""
+        if name == "fill":
+            el = _get_el()
+            if el["kind"] == "password":
+                raise ToolError("use type_secret for password fields")
+            self._check_screening(el)
+            driver.fill(el["selector"], str(args.get("text", ""))[:4000])
+            self.clicked_since_fill = False
+            return f"filled \"{el['label']}\""
+        if name == "select_option":
+            el = _get_el()
+            self._check_screening(el)
+            opt = str(args.get("option", ""))
+            driver.select(el["selector"], opt)
+            self.clicked_since_fill = False
+            return f"selected \"{opt[:80]}\" in \"{el['label']}\""
+        if name == "set_checkbox":
+            el = _get_el()
+            self._check_screening(el)
+            driver.set_checked(el["selector"], bool(args.get("checked")))
+            return f"set \"{el['label']}\" to {bool(args.get('checked'))}"
+        if name == "type_secret":
+            el = _get_el()
+            login_name = str(args.get("login", "")).strip()
+            fld = str(args.get("field", "")).strip()
+            cur_url = driver.current_url()
+            if login_name.startswith("vault:") or fld in ("code", "new_password", "ask_password"):
+                vm = self.vault_manager
+                if vm is None:
+                    raise ToolError("Unbrowse password manager is not connected")
+                if fld == "username":
+                    parsed = vault_mod.parse_vault_ref(login_name)
+                    if not parsed:
+                        raise ToolError(f"invalid vault reference {login_name!r}")
+                    _, v_site, v_acct = parsed
+                    ok, why = vm.authorize_ref(f"vault:{v_site}:{v_acct}", cur_url, field_kind="password")
+                    if not ok:
+                        raise ToolError(why)
+                    if el["kind"] not in vault_mod.USERNAME_FIELD_KINDS:
+                        raise ToolError("a username can only be typed into a text or email box")
+                    driver.fill(el["selector"], v_acct)
+                    self.clicked_since_fill = False
+                    return f"typed account name of vault login '{v_site}' into \"{el['label']}\""
+                canonical = self._canonical_vault_ref(login_name, fld, cur_url)
+                ok, why = vm.authorize_ref(canonical, cur_url, field_kind=el["kind"], allow_register=allow_reg)
+                if not ok:
+                    raise ToolError(why)
+                driver.fill_vault_ref(el["selector"], canonical)
+                self.clicked_since_fill = False
+                return f"filled {fld} via password manager ({canonical.split(':', 2)[0]}:{canonical.split(':', 2)[1]}) into \"{el['label']}\""
+            # Legacy OS-keyring login (still strictly domain- & field-scoped)
+            login = next((l for l in self.logins if l["name"] == login_name), None)
+            if not login:
+                raise ToolError(f"no saved login called {login_name!r}")
+            if fld not in ("username", "password"):
+                raise ToolError("field must be username or password")
+            host = (urlparse(cur_url).hostname or "").lower()
+            domains = [d.lower().lstrip(".") for d in login.get("domains") or []]
+            if not domains:
+                raise ToolError(f"login {login_name!r} has no site list yet, so it can't be used anywhere")
+            if not any(host == d or host.endswith("." + d) for d in domains):
+                raise ToolError(f"login {login_name!r} is not allowed on {host}")
+            if fld == "password" and el["kind"] != "password":
+                raise ToolError("a password can only be typed into a password box")
+            if fld == "username" and el["kind"] not in ("text", "email", "textbox", "input", "tel"):
+                raise ToolError("a username can only be typed into a text or email box")
+            value = self.get_secret(secrets_store.login_secret_name(login_name, fld))
+            if not value:
+                raise ToolError(f"login {login_name!r} has no saved {fld}")
+            driver.fill(el["selector"], value)
+            self.clicked_since_fill = False
+            return f"typed saved {fld} of login '{login_name}' into \"{el['label']}\""
+        if name == "upload_file":
+            el = _get_el()
+            which = args.get("file")
+            fname = {"resume": "resume.pdf", "cover_letter": "cover_letter.pdf"}.get(which, "")
+            if not fname or not (self.folder / fname).is_file():
+                raise ToolError("file must be 'resume' or 'cover_letter'")
+            driver.upload(el["selector"], self.folder, fname)
+            return f"attached {fname} to \"{el['label']}\""
+        if name == "goto":
+            url = str(args.get("url", ""))
+            if urlparse(url).scheme not in ("http", "https"):
+                raise ToolError("only http(s) addresses are allowed")
+            if site_of(urlparse(url).hostname or "") not in self.allowed_sites or not request_allowed(url):
+                raise ToolError("goto can only open pages on the application's own site; "
+                                "if you need another site, finish with needs_you")
+            driver.open(url)
+            return f"opened {url[:120]}"
+        if name == "wait":
+            secs = min(5.0, max(0.0, float(args.get("seconds") or 1)))
+            driver.wait_ms(int(secs * 1000))
+            return "waited"
+        raise ToolError(f"unknown tool {name}")
+
+    def _run_unbrowse(self, start_url: str) -> ApplyResult:
+        from .unbrowse_browser import UnbrowseApplyDriver
+        if not request_allowed(start_url):
+            return ApplyResult("needs_you", "JobHunt will not open that address inside the apply browser.",
+                               start_url, 0, None, self.action_log, kind="other")
+        max_steps = int(self.settings.get("apply", {}).get("max_steps", 30))
+        allow_reg = bool(self.settings.get("apply", {}).get("allow_register"))
+        system = prompts.apply_system_prompt(allow_reg)
+        files = [n for n in ("resume", "cover_letter") if (self.folder / f"{n}.pdf").is_file()]
+        own_driver = self._driver is None
+        driver = self._driver if self._driver is not None else UnbrowseApplyDriver(self.unbrowse_runtime, start_url)
+        self._active_driver = driver
+        try:
+            self.allowed_sites.add(site_of(urlparse(start_url).hostname or ""))
+            driver.open(start_url)
+            driver.wait_settle()
+            landed = driver.current_url() or start_url
+            if not request_allowed(landed):
+                return ApplyResult("needs_you", f"The link redirected to a blocked address ({landed[:80]}).",
+                                   landed, 0, None, self.action_log, kind="other")
+            self.allowed_sites.add(site_of(urlparse(landed).hostname or ""))
+            if is_mcf_url(landed):
+                return ApplyResult("needs_you", "This site needs Singpass to apply, so you apply yourself.",
+                                   landed, 0, None, self.action_log, kind="singpass")
+            no_tool_turns = 0
+            last_sig, repeats = None, 0
+            last_view, unchanged = None, 0
+            for step in range(1, max_steps + 1):
+                if self.stop_event is not None and self.stop_event.is_set():
+                    return ApplyResult("stopped", "Stopped by you.", driver.current_url(), step - 1, None, self.action_log)
+                title = driver.title()
+                if sites.is_human_check(title):
+                    if self._owner_can_help():
+                        self.log("Human check seen; handing the live page to you in Unbrowse.")
+                        if driver.ask_owner("Please pass the human check on this application page.") == "done":
+                            driver.wait_settle()
+                            title = driver.title()
+                    if sites.is_human_check(title):
+                        self.action_log.append(f"step {step}: STOPPED: human check page")
+                        return ApplyResult(
+                            "needs_you",
+                            f"The site showed a human check (\"{self.redact(title.strip())[:80]}\"), so JobHunt stopped. "
+                            "Open the apply page and finish it yourself, then press I applied.",
+                            driver.current_url(), step - 1, None, self.action_log, kind="verify",
+                        )
+                scanned = driver.scan(PAGE_SCAN_JS)
+                self.refs = {el["ref"]: (None, el) for el in scanned["elements"]}
+                elements = scanned["elements"]
+                links = [e for e in elements if e["kind"] == "link"]
+                others = [e for e in elements if e["kind"] != "link"]
+                shown = others[:MAX_ELEMENTS - min(len(links), MAX_LINKS)] + links[:MAX_LINKS]
+                lines = [self._describe(e) for e in shown]
+                if len(elements) > len(shown):
+                    lines.append(f"(+{len(elements) - len(shown)} more elements not shown)")
+                text = scanned["text"]
+                cap = prompts.CAPS["page_text"]
+                if len(text) > cap:
+                    text = text[:cap] + "\n[...more text below, cut...]"
+                alerts = scanned.get("alerts") or []
+                cur_url = scanned["url"]
+                raw_view = (
+                    f"URL: {cur_url}\nTitle: {scanned['title']}\nElements:\n"
+                    + ("\n".join(lines) or "(none)")
+                    + ("\n\nMessages on the page (errors, alerts):\n" + "\n".join(f"- {a}" for a in alerts[:10]) if alerts else "")
+                    + "\n\nVisible text:\n" + text
+                )
+                view = prompts.untrusted("web_page", self.redact(raw_view))
+                unchanged = unchanged + 1 if view == last_view else 0
+                last_view = view
+                if unchanged >= NO_CHANGE_LIMIT:
+                    self.action_log.append(f"step {step}: STOPPED: the page stopped changing")
+                    return ApplyResult("needs_you", f"The last {NO_CHANGE_LIMIT} rounds left the page unchanged; finish this one yourself.",
+                                       cur_url, step - 1, None, self.action_log, kind="stuck")
+                user = prompts.apply_step_prompt(
+                    contact=self.contact, profile_text=self.profile_text, job=self.job,
+                    logins=self.logins, files=files, action_log=self.action_log,
+                    page_view=view, step=step, max_steps=max_steps, screening=self.screening,
+                    vault_logins=self._vault_for_url(cur_url), allow_register=allow_reg,
+                )
+                try:
+                    resp = self.llm.chat(stage="apply", system=system, user=user, tools=TOOLS,
+                                         max_tokens=self._max_tokens(), job_id=self.job.get("id"))
+                except BudgetExceeded as e:
+                    return ApplyResult("needs_you", f"Stopped: {e}. Finish this one yourself.", cur_url, step - 1,
+                                       None, self.action_log, kind="budget")
+                except LLMError as e:
+                    self.action_log.append(f"step {step}: STOPPED: the AI provider failed")
+                    return ApplyResult("needs_you", f"The AI provider failed while applying ({e}). Press Try again later, or finish it yourself.",
+                                       cur_url, step - 1, None, self.action_log, kind="model")
+                if not resp.tool_calls:
+                    no_tool_turns += 1
+                    self.action_log.append(f"step {step}: (you replied without calling a tool: call one, or finish)")
+                    if no_tool_turns >= 2:
+                        said = self.redact(resp.text).strip()[:300]
+                        return ApplyResult("needs_you", "The AI stopped choosing actions on this page"
+                                           + (f" (it said: {said})" if said else "") + ". Finish this one yourself.",
+                                           cur_url, step, None, self.action_log, kind="stuck")
+                    continue
+                no_tool_turns = 0
+                sig = json.dumps([(c.name, c.args) for c in resp.tool_calls], sort_keys=True) + view
+                repeats = repeats + 1 if sig == last_sig else 0
+                last_sig = sig
+                if repeats >= SAME_TURN_LIMIT - 1:
+                    self.action_log.append(f"step {step}: STOPPED: the same actions on an unchanged page")
+                    return ApplyResult("needs_you", f"The agent tried the same thing {SAME_TURN_LIMIT} times and the page didn't change. Finish this one yourself.",
+                                       cur_url, step, None, self.action_log, kind="stuck")
+                for call in resp.tool_calls[:12]:
+                    if call.name == "finish":
+                        return self._finish_unbrowse(driver, call.args, step)
+                    url_before = driver.current_url()
+                    clicked = call.name == "click" and self.refs.get(str(call.args.get("element", "")), (None, {}))[1].get("kind") not in ("radio", "checkbox")
+                    try:
+                        result = self._run_unbrowse_tool(driver, call.name, call.args)
+                        line = f"step {step}: {call.name} {call.args.get('element', '')} -> {result}"
+                    except NeedsHuman as e:
+                        why = "a human check" if e.kind == "verify" else "screening question with no saved answer"
+                        self.action_log.append(f"step {step}: {call.name} {call.args.get('element', '')} -> STOPPED: {why}")
+                        self.log(f"Stopped: {e}")
+                        return ApplyResult("needs_you", str(e), driver.current_url(), step, None, self.action_log,
+                                           kind=e.kind or f"screening:{e.topic}")
+                    except ToolError as e:
+                        line = f"step {step}: {call.name} {call.args.get('element', '')} -> REFUSED: {e}"
+                    except Exception as e:
+                        line = f"step {step}: {call.name} {call.args.get('element', '')} -> FAILED: {type(e).__name__}: {str(e)[:120]}"
+                    line = self.redact(line)
+                    self.action_log.append(line)
+                    self.log(line)
+                    if driver.last_needs_owner:
+                        hint = driver.last_owner_hint or "Complete the step on this page."
+                        if self._owner_can_help():
+                            self.log(f"Page needs your input in Unbrowse: {hint}")
+                            outcome = driver.ask_owner(hint)
+                            if outcome != "done":
+                                return ApplyResult("needs_you", f"Needs your input ({outcome}): {hint}",
+                                                   driver.current_url(), step, None, self.action_log, kind="login")
+                        else:
+                            return ApplyResult("needs_you", f"This page needs you to sign in or verify: {hint}",
+                                               driver.current_url(), step, None, self.action_log, kind="login")
+                        break
+                    delay_ms = int(float(self.settings.get("pacing", {}).get("action_delay_s", 0.8)) * 1000)
+                    if clicked or call.name == "goto":
+                        driver.wait_settle()
+                    if delay_ms > 0:
+                        driver.wait_ms(delay_ms)
+                    after_url = driver.current_url()
+                    if after_url != url_before:
+                        if not request_allowed(after_url):
+                            return ApplyResult("needs_you", f"The page redirected to a blocked address ({after_url[:80]}).",
+                                               after_url, step, None, self.action_log, kind="other")
+                        self.allowed_sites.add(site_of(urlparse(after_url).hostname or ""))
+                        break
+                    if clicked:
+                        break
+            return ApplyResult("needs_you", f"Gave up after {max_steps} steps without finishing.",
+                               driver.current_url(), max_steps, None, self.action_log, kind="stuck")
+        finally:
+            learned = getattr(driver, "learned_routes", None) or []
+            if learned:
+                self.log(f"Unbrowse learned {len(learned)} step(s) while filling this form.")
+            if own_driver:
+                driver.close()
+            self._active_driver = None
+
+    def _finish_unbrowse(self, driver, args: dict, steps: int) -> ApplyResult:
+        status = args.get("status")
+        summary = str(args.get("summary", ""))[:500]
+        if args.get("missing_info"):
+            summary += f" Missing: {str(args['missing_info'])[:300]}"
+        url = driver.current_url()
+        if status == "submitted":
+            q = _norm(str(args.get("confirmation_text", "")))
+            now_text = _norm(driver.page_text())
+            confirmed = len(q) >= 8 and q in now_text and any(q not in before for before in self.texts_before_clicks)
+            if confirmed:
+                pdf = self.folder / "apply_confirmation.pdf"
+                png = None
+                try:
+                    png = driver.screenshot_png()
+                    if png and hasattr(self.browser, "screenshot_to_pdf"):
+                        self.browser.screenshot_to_pdf(
+                            png, pdf, url, f"Application confirmation - {self.job['company']} - {self.job['role']}"
+                        )
+                    else:
+                        pdf = None
+                except Exception as e:
+                    self.log(f"Could not save confirmation PDF: {type(e).__name__}")
+                    pdf = None
+                finally:
+                    if png:
+                        try:
+                            Path(png).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                return ApplyResult("submitted", summary, url, steps, pdf, self.action_log)
+            return ApplyResult("needs_you", "The agent said it submitted, but no confirmation was found on the page. "
+                               "Please check this application yourself. " + summary, url, steps, None, self.action_log,
+                               kind="unconfirmed")
+        if status == "failed":
+            return ApplyResult("failed", summary, url, steps, None, self.action_log)
+        return ApplyResult("needs_you", summary or "Needs you to finish.", url, steps, None, self.action_log)
+
     # ── main loop ──────────────────────────────────────────────────────
     def run(self, start_url: str) -> ApplyResult:
+        if self._use_unbrowse(start_url):
+            return self._run_unbrowse(start_url)
         try:
             return self._run(start_url)
         finally:

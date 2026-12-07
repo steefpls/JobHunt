@@ -1,0 +1,21 @@
+{
+  "claim": "Unbrowse client, vault manager, browser adapter, 25-source registry, token redaction, and Quint spec load and verify cleanly",
+  "test": [
+    ".venv/bin/python",
+    ".contracts/regressions/test_source.py"
+  ],
+  "inputs": [
+    "jobhunt/*.py",
+    "spec/app/*.qnt"
+  ],
+  "role": "source",
+  "against": "04b94152",
+  "verifier_inputs": [
+    ".contracts/regressions/test_source.py"
+  ],
+  "qualified": {
+    "at": "2026-12-07T09:42:15.240462+00:00",
+    "by": "pre-work",
+    "exit": 1
+  }
+}

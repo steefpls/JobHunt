@@ -1,0 +1,27 @@
+{
+  "claim": "Behavioral flows, vault fail-closed domain scoping, zero-plaintext apply, new sources, and all existing JobHunt tests pass",
+  "test": [
+    ".venv/bin/python",
+    ".contracts/regressions/test_behavioral.py"
+  ],
+  "requires": [
+    "unbrowse-jobhunt-execution"
+  ],
+  "uses_evidence_from": [
+    "unbrowse-jobhunt-execution"
+  ],
+  "inputs": [
+    "jobhunt/**/*.py",
+    "tests/**/*.py"
+  ],
+  "role": "behavioral",
+  "against": "04b94152",
+  "verifier_inputs": [
+    ".contracts/regressions/test_behavioral.py"
+  ],
+  "qualified": {
+    "at": "2026-12-07T09:42:16.972917+00:00",
+    "by": "pre-work",
+    "exit": 1
+  }
+}

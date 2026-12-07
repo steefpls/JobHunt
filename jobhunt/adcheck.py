@@ -23,9 +23,15 @@ import httpx
 from . import db, login_check, sites
 
 WAITING = ("Ready", "Needs you")
-QUICK = {"mycareersfuture", "linkedin"}  # checked with one plain request, from the To review and job pages
-BROWSER = {"jobstreet", "indeed"}  # checked with the hunt's browser as a hunt starts
-LABELS = {"mycareersfuture": "MyCareersFuture", "linkedin": "LinkedIn", "jobstreet": "JobStreet", "indeed": "Indeed"}
+QUICK = {"mycareersfuture", "linkedin", "greenhouse", "lever"}  # checked with one plain request
+BROWSER = {"jobstreet", "indeed", "glints", "nodeflair", "fastjobs", "foundit", "efinancialcareers", "glassdoor", "wellfound", "yc_jobs", "ashby"}
+LABELS = {
+    "mycareersfuture": "MyCareersFuture", "linkedin": "LinkedIn", "jobstreet": "JobStreet", "indeed": "Indeed",
+    **{k: v["label"] for k, v in sites.SITE_REGISTRY.items() if k not in ("mycareersfuture", "linkedin", "jobstreet", "indeed", "demo")},
+}
+GREENHOUSE_URL_RE = re.compile(r"greenhouse\.io/([^/?#]+)/jobs/(\d+)", re.I)
+LEVER_URL_RE = re.compile(r"lever\.co/([^/?#]+)/([0-9a-f-]{8,})", re.I)
+GENERIC_CLOSED_RE = re.compile(r"no longer accepting applications|this job (?:has expired|is no longer available|has been closed|posting has ended)|position (?:has been )?filled", re.I)
 KEEP = timedelta(hours=6)  # an answer is good for this long
 UA = sites.UA
 MCF_ID_RE = re.compile(r"([0-9a-f]{32})(?:[/?#]|$)")
@@ -165,6 +171,24 @@ def check_quick(job: dict) -> dict | None:
                 return save(job["id"], site, "unknown", "no LinkedIn job id in its link")
             r = http_get(f"https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/{m.group(1)}")
             return save(job["id"], site, *linkedin_state(r.status_code, r.text))
+        if site == "greenhouse":
+            m = GREENHOUSE_URL_RE.search(job.get("url") or "")
+            if not m:
+                return save(job["id"], site, "unknown", "no Greenhouse job id in its link")
+            r = http_get(f"https://boards-api.greenhouse.io/v1/boards/{m.group(1)}/jobs/{m.group(2)}")
+            if r.status_code in (404, 410):
+                return save(job["id"], site, "closed", "Greenhouse no longer lists it")
+            return save(job["id"], site, "open" if r.status_code == 200 else "unknown",
+                        "" if r.status_code == 200 else f"Greenhouse answered HTTP {r.status_code}")
+        if site == "lever":
+            m = LEVER_URL_RE.search(job.get("url") or "")
+            if not m:
+                return save(job["id"], site, "unknown", "no Lever job id in its link")
+            r = http_get(f"https://api.lever.co/v0/postings/{m.group(1)}/{m.group(2)}?mode=json")
+            if r.status_code in (404, 410):
+                return save(job["id"], site, "closed", "Lever no longer lists it")
+            return save(job["id"], site, "open" if r.status_code == 200 else "unknown",
+                        "" if r.status_code == 200 else f"Lever answered HTTP {r.status_code}")
     except httpx.HTTPError as e:
         return save(job["id"], site, "unknown", f"couldn't reach {LABELS[site]} ({type(e).__name__})")
     return None
@@ -189,6 +213,9 @@ def waiting(job_ids: list[int] | None = None) -> list[dict]:
 
 def indeed_why_not(ctx) -> str:
     """Why this hunt doesn't check Indeed's ads ('' = it does)."""
+    ub = getattr(ctx, "unbrowse", None)
+    if ub is not None and getattr(ub, "enabled", False) and ub.is_reachable(timeout=0.5):
+        return ""  # Unbrowse checks Indeed via its per-site profile/route without a minimized window
     if getattr(getattr(ctx, "browser", None), "headless", True):
         return "they're checked when a hunt has Indeed ticked"  # a browser without a window gets Indeed's robot flag
     if (login_check.load_status().get("indeed") or {}).get("state") == "out":
@@ -199,12 +226,23 @@ def indeed_why_not(ctx) -> str:
 def browser_state(ctx, site: str, job: dict) -> tuple[str, str]:
     if site == "jobstreet":
         return jobstreet_state(ctx.get_html(job["url"]))
-    m = INDEED_JK_RE.search(job.get("url") or "")
-    jk = sites.indeed_job_key(m.group(1) if m else "")
-    if not jk:
-        return "unknown", "no Indeed job key in its link"
-    html = ctx.get_html(f"{sites.IndeedSite.BASE}/viewjob?jk={jk}")
-    return indeed_state(html, jk, getattr(getattr(ctx, "browser", None), "last_url", "") or "")
+    if site == "indeed":
+        m = INDEED_JK_RE.search(job.get("url") or "")
+        jk = sites.indeed_job_key(m.group(1) if m else "")
+        if not jk:
+            return "unknown", "no Indeed job key in its link"
+        html = ctx.get_html(f"{sites.IndeedSite.BASE}/viewjob?jk={jk}")
+        return indeed_state(html, jk, getattr(getattr(ctx, "browser", None), "last_url", "") or "")
+    try:
+        html = ctx.get_html(job["url"])
+    except sites.PageUnavailable as e:
+        if "404" in str(e) or "410" in str(e):
+            return "closed", f"{LABELS.get(site, site)} no longer lists it"
+        return "unknown", str(e)
+    words = re.sub(r"<[^>]+>", " ", html or "")
+    if GENERIC_CLOSED_RE.search(words):
+        return "closed", f"{LABELS.get(site, site)} says the job is closed"
+    return ("open", "") if len(words.strip()) >= 200 else ("unknown", f"{LABELS.get(site, site)}'s page didn't say")
 
 
 def run(ctx, log=lambda m: None, stop_event=None) -> int:

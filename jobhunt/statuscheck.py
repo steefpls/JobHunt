@@ -32,6 +32,12 @@ SITES = {
                "id_re": r"(?:\bjk=|jobKey=|data-jk=\"?)([0-9a-f]{16})\b", "needs_window": True},
     "jobstreet": {"label": "JobStreet", "url": "https://sg.jobstreet.com/my-activity/applied-jobs",
                   "login_hosts": ["login.seek.com"], "id_re": r"/job/(\d{6,})\b"},
+    "glints": {"label": "Glints", "url": "https://glints.com/sg/user/applications",
+               "login_hosts": ["glints.com/sg/login"], "id_re": r"/([0-9a-f]{8}-[0-9a-f-]{27})\b"},
+    "glassdoor": {"label": "Glassdoor", "url": "https://www.glassdoor.sg/myJobs/index.htm",
+                  "login_hosts": ["glassdoor.sg/profile/login"], "id_re": r"jobListingId=(\d+)"},
+    "wellfound": {"label": "Wellfound", "url": "https://wellfound.com/jobs/applications",
+                  "login_hosts": ["wellfound.com/login"], "id_re": r"/jobs/(\d+)"},
 }
 # needs_window: see login_check.CHECKS: a browser without a window gets Indeed's robot flag.
 
@@ -183,9 +189,47 @@ def _load_everything(page, stop_event=None) -> None:
         page.wait_for_timeout(1500)
 
 
+def _check_site_unbrowse(runtime, key: str, jobs: list[dict]) -> tuple[dict, list[dict]] | None:
+    """Try reading a site's applied-jobs list through a learned Unbrowse API route (no browser)."""
+    how = SITES[key]
+    url = how["url"]
+    if not url.startswith(("http://", "https://")) or runtime is None or not getattr(runtime, "enabled", False):
+        return None
+    if not runtime.is_reachable(timeout=0.8):
+        return None
+    res = runtime.do(f"list my applied jobs and statuses on {how['label']}", url=url, browser="never")
+    if not (res.get("ok") and res.get("data") is not None):
+        return None
+    from . import unbrowse_client
+    records = unbrowse_client.extract_records(res["data"])
+    if not records:
+        return None
+    norm = lambda s: re.sub(r"[^a-z0-9]+", " ", (s or "").lower()).strip()
+    seen_ids, said = set(), []
+    for j in jobs:
+        jkey = site_job_id(key, j.get("url") or "", j.get("apply_url") or "")
+        jtitle, jco = norm(j.get("role")), norm(j.get("company"))
+        for rec in records:
+            blob = json.dumps(rec, ensure_ascii=False, default=str)
+            bnorm = norm(blob)
+            if (jkey and jkey in blob) or (jtitle and jtitle in bnorm and (not jco or jco in bnorm)):
+                seen_ids.add(j["id"])
+                status_text = " ".join(str(rec.get(k) or "") for k in ("status", "state", "stage", "statusLabel", "label", "applicationStatus"))
+                hit = rejection_in(status_text or blob)
+                if hit:
+                    said.append({"job": j, "said": hit})
+                break
+    if not seen_ids:
+        return None
+    return {"state": "ok", "detail": "via Unbrowse route", "checked": len(jobs), "found": len(seen_ids), "moved": len(said)}, said
+
+
 def check_site(browser, key: str, jobs: list[dict], log=lambda m: None, stop_event=None) -> tuple[dict, list[dict]]:
     """Read one site's applied list. Returns (how it went, [{"job", "said"}] for each job it says was turned down)."""
     how = SITES[key]
+    ub_hit = _check_site_unbrowse(getattr(browser, "unbrowse", None), key, jobs)
+    if ub_hit is not None:
+        return ub_hit
     page = browser.tab(f"status-{key}")
     try:
         page.goto(how["url"], wait_until="domcontentloaded", timeout=45000)

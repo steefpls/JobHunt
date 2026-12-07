@@ -8,3 +8,5 @@ __pycache__/
 .pytest_cache/
 # a bundled AI key: imported into Credential Manager on first start, then deleted
 opencode_key.txt
+# drive-contract runtime logs and evidence (definitions live in .contracts/)
+.contract-runs/

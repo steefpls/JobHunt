@@ -20,9 +20,10 @@ import traceback
 from datetime import datetime, timedelta
 
 from . import (adcheck, company, db, fromlink, marketpay, profile, prompts, refresh, render, secrets_store,
-               settings as settings_mod, sites, statuscheck, tuning)
+               settings as settings_mod, sites, statuscheck, tuning, unbrowse_client, vault as vault_mod)
 from .applyagent import ApplyAgent
 from .browser import BrowserBusy, BrowserSession
+from .unbrowse_browser import UnbrowseBrowserSession
 from .extract import Posting
 from .llm import BudgetExceeded, LLMClient, LLMError, Meter, RateLimited, cost_of
 from .sites import SiteBlocked, SiteContext, apply_site, get_site
@@ -55,7 +56,9 @@ def make_llm(settings: dict, meter: Meter, recorder, session_prefix: str = "") -
 
 
 def make_browser(headless: bool = True) -> BrowserSession:
-    return BrowserSession(headless=headless, minimized=not headless)
+    s = settings_mod.load()
+    rt = unbrowse_client.get_runtime(s)
+    return UnbrowseBrowserSession(headless=headless, minimized=not headless, unbrowse_runtime=rt)
 
 
 # ── the task context ──────────────────────────────────────────────────
@@ -71,6 +74,8 @@ class Task:
         self.redact = secrets_store.Redactor.from_store(self.settings, profile.load_contact())
         self.meter = Meter.from_settings(self.settings)
         self.run_id = db.start_run(kind, json.dumps(params))
+        self.unbrowse = unbrowse_client.get_runtime(self.settings)
+        self.vault = vault_mod.VaultManager(self.unbrowse, self.settings)
         self.current_job = None
         self.llm = None
         self.listing_calls: dict = {}  # "listing:<url>" -> llm_calls row ids
@@ -232,7 +237,8 @@ def apply_job(task: Task, browser: BrowserSession, job_id: int) -> str:
     agent = ApplyAgent(browser=browser, llm=task.get_llm(), settings=task.settings, contact=profile.load_contact(),
                        profile_text=profile.load_profile(), screening=profile.load_screening(), job=job,
                        folder=folder, redactor=task.redact,
-                       stop_event=task.stop_event, log=lambda m: task.log(m, job_id=job_id))
+                       stop_event=task.stop_event, log=lambda m: task.log(m, job_id=job_id),
+                       vault_manager=getattr(task, "vault", None), unbrowse_runtime=getattr(task, "unbrowse", None))
     left_open = False
     try:
         result = agent.run(job["apply_url"] or job["url"])
@@ -593,11 +599,13 @@ def run_hunt(task: Task) -> str:
         except Exception as e:  # never worth losing the hunt over
             task.log(f"Replies: the check broke ({type(e).__name__}); carrying on with the hunt.", "warn")
         task.check_stop()
-    # Some sites (Indeed) show their human check to a browser without a window: with one of those
-    # ticked, the hunt's browser is a real window, started minimized.
-    window = any(getattr(get_site(k, s), "needs_window", False) for k in site_keys)
+    # Some sites (Indeed) show their human check to a browser without a window; when Unbrowse is connected
+    # it uses per-site routes and profiles instead.
+    ub = getattr(task, "unbrowse", None)
+    ub_live = bool(ub and ub.enabled and ub.is_reachable(timeout=0.8))
+    window = (not ub_live) and any(getattr(get_site(k, s), "needs_window", False) for k in site_keys)
     browser = make_browser(headless=not window)
-    ctx = SiteContext(browser, s["pacing"], task.stop_event, lambda m: task.log(m))
+    ctx = SiteContext(browser, s["pacing"], task.stop_event, lambda m: task.log(m), unbrowse_runtime=ub)
     matched, ready, examined, skipped_known = 0, 0, 0, 0
     companies, tried, blocked = set(), set(), {}
     stats = SiteStats()
@@ -722,6 +730,12 @@ def run_hunt(task: Task) -> str:
             summary += " Skipped for this run: " + ", ".join(blocked.values()) + "."
         for line in stats.lines():
             task.log(line)
+        ust = getattr(ub, "stats", None) or {}
+        u_calls = (ust.get("called", 0) or 0) + (ust.get("learned", 0) or 0) + (ust.get("network", 0) or 0)
+        if u_calls:
+            avg_ms = int((ust.get("total_ms", 0) or 0) / max(1, u_calls))
+            task.log(f"Unbrowse: {u_calls} direct route call(s) (avg {avg_ms} ms)"
+                     + (f", {ust['learned']} learned" if ust.get("learned") else "") + ".")
         task.log("Hunt finished: " + summary)
         return summary
     finally:
@@ -844,7 +858,8 @@ def run_company(task: Task) -> str:
     task.get_llm()  # no AI key: say so before loading any page
     task.log(f"Looking up {job['company']}...", job_id=job_id)
     browser = make_browser(headless=True)  # never an Indeed page: see company.py
-    ctx = SiteContext(browser, task.settings["pacing"], task.stop_event, lambda m: task.log(m, job_id=job_id))
+    ctx = SiteContext(browser, task.settings["pacing"], task.stop_event, lambda m: task.log(m, job_id=job_id),
+                      unbrowse_runtime=getattr(task, "unbrowse", None))
     try:
         result = company_summary(task, ctx, job_id)
     finally:

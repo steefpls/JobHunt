@@ -63,10 +63,14 @@ NOT_FOUND = "Not found"
 # Never a company's own website: job boards, application systems, social sites, link shorteners, webmail.
 NOT_COMPANY_SITES = (
     "linkedin.com", "jobstreet.com", "jobsdb.com", "indeed.com", "mycareersfuture.gov.sg", "glassdoor.com",
-    "jobscentral.com.sg", "foundit.sg", "monster.com", "careerjet", "jora.com", "seek.com",
+    "glassdoor.sg", "glints.com", "nodeflair.com", "fastjobs.sg", "efinancialcareers.com", "efinancialcareers.sg",
+    "careers.gov.sg", "wellfound.com", "angel.co", "workatastartup.com", "remotive.com", "remoteok.com",
+    "himalayas.app", "jobicy.com", "weworkremotely.com", "arbeitnow.com", "news.ycombinator.com",
+    "jobscentral.com.sg", "foundit.sg", "monster.com", "careerjet", "jora.com", "seek.com", "kalibrr.com",
     "myworkdayjobs.com", "workday.com", "greenhouse.io", "lever.co", "smartrecruiters.com", "taleo.net",
     "successfactors.com", "icims.com", "bamboohr.com", "recruitee.com", "workable.com", "ashbyhq.com",
     "breezy.hr", "jobvite.com", "zohorecruit.com", "applytojob.com", "freshteam.com", "hire.lever.co",
+    "rippling.com", "dover.com", "gem.com", "pinpointhq.com", "teamtailor.com",
     "facebook.com", "instagram.com", "twitter.com", "x.com", "youtube.com", "tiktok.com", "wa.me", "t.me",
     "bit.ly", "tinyurl.com", "forms.gle", "google.com", "goo.gl", "gmail.com", "googlemail.com", "yahoo.com",
     "hotmail.com", "outlook.com", "live.com", "icloud.com", "singnet.com.sg", "gov.sg/singpass",
