@@ -1,0 +1,32 @@
+{
+  "claim": "Live Unbrowse node answers a real goal, exposes zero-plaintext vault refs, and new job sources return real postings",
+  "test": [
+    ".venv/bin/python",
+    ".contracts/regressions/test_execution_live.py"
+  ],
+  "requires": [
+    "unbrowse-jobhunt-source"
+  ],
+  "uses_evidence_from": [
+    "unbrowse-jobhunt-source"
+  ],
+  "inputs": [
+    "jobhunt/unbrowse_client.py",
+    "jobhunt/vault.py",
+    "jobhunt/sites.py",
+    "jobhunt/extra_sites.py"
+  ],
+  "on": [
+    "contract.tick"
+  ],
+  "role": "execution",
+  "against": "04b94152",
+  "verifier_inputs": [
+    ".contracts/regressions/test_execution_live.py"
+  ],
+  "qualified": {
+    "at": "2026-12-07T09:42:16.226377+00:00",
+    "by": "pre-work",
+    "exit": 1
+  }
+}

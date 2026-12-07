@@ -1,4 +1,4 @@
-"""Secrets: API keys and site logins, kept in Windows Credential Manager.
+"""Secrets: API keys, Unbrowse agent token, and legacy site logins, kept in the OS keyring.
 
 Values go in through the UI and come out only at the moment code needs them
 (an HTTP header, or typing into a password box). They are never written to
@@ -7,12 +7,23 @@ might echo them back (page text, error messages, log lines) goes through
 `Redactor` first.
 """
 import re
+import sys
 
 import keyring
 from keyring.errors import PasswordDeleteError
 
 SERVICE = "JobHunt"
+UNBROWSE_AGENT_TOKEN_KEY = "unbrowse:agent_token"
 _LOGIN_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+
+def keyring_label() -> str:
+    """Plain-language name of the OS credential store on this platform."""
+    if sys.platform == "darwin":
+        return "macOS Keychain"
+    if sys.platform == "win32":
+        return "Windows Credential Manager"
+    return "your system keyring"
 
 
 def api_key_name(provider: str) -> str:
@@ -48,7 +59,10 @@ def delete_secret(name: str) -> None:
 
 
 def known_secret_names(settings: dict) -> list[str]:
-    names = [api_key_name(p) for p in ("opencode_go", "openrouter", "anthropic", "openai_compatible")]
+    names = [
+        *[api_key_name(p) for p in ("opencode_go", "openrouter", "anthropic", "openai_compatible")],
+        UNBROWSE_AGENT_TOKEN_KEY,
+    ]
     for login in settings.get("logins", []):
         names.append(login_secret_name(login["name"], "username"))
         names.append(login_secret_name(login["name"], "password"))

@@ -43,7 +43,8 @@ class PageUnavailable(Exception):
 
 
 class SiteContext:
-    def __init__(self, browser=None, pacing: dict | None = None, stop_event=None, log=None, sleep=time.sleep):
+    def __init__(self, browser=None, pacing: dict | None = None, stop_event=None, log=None, sleep=time.sleep,
+                 unbrowse_runtime=None):
         self.browser = browser
         self.pacing = pacing or {}
         self.stop_event = stop_event
@@ -51,6 +52,29 @@ class SiteContext:
         self._sleep = sleep
         self._last_load = 0.0
         self.blocked_hosts: set = set()  # boards that showed a robot check to a company lookup (company.py)
+        self.unbrowse = unbrowse_runtime if unbrowse_runtime is not None else getattr(browser, "unbrowse", None)
+
+    def unbrowse_do(self, goal: str, url: str = "", inputs: dict | None = None, *,
+                    fields=None, browser: str | None = None) -> dict:
+        """Ask the local Unbrowse node for a site's first-party API answer (returns ``{"ok": False}`` when off)."""
+        if self.unbrowse is None or not getattr(self.unbrowse, "enabled", False):
+            return {"ok": False, "how": "disabled", "data": None}
+        if url:
+            host = (urlparse(url).hostname or "").lower()
+            if host in ("127.0.0.1", "localhost", "::1") or host.endswith(".localhost"):
+                return {"ok": False, "how": "local", "data": None}
+        return self.unbrowse.do(goal, url=url, inputs=inputs, fields=fields, browser=browser)
+
+    def unbrowse_do_pages(self, goal: str, pages: list, inputs: dict | None = None, *,
+                          fields=None, browser: str | None = None) -> dict:
+        if self.unbrowse is None or not getattr(self.unbrowse, "enabled", False):
+            return {"ok": False, "pages": []}
+        return self.unbrowse.do_pages(goal, pages, inputs=inputs, fields=fields, browser=browser)
+
+    def unbrowse_judge_wrong(self, route_id: str, url: str, why: str) -> bool:
+        if self.unbrowse is None or not route_id:
+            return False
+        return bool(self.unbrowse.judge_wrong(route_id, url, why))
 
     def _pause_until(self, target: float) -> None:
         while (remaining := target - time.monotonic()) > 0:
@@ -108,12 +132,22 @@ class SiteContext:
         except ValueError:
             raise PageUnavailable("not the data we expected") from None
 
-    def get_json(self, url: str, method: str = "GET", body: dict | None = None, pace: bool = True) -> dict:
-        """`pace=False`: a quick lookup on another site's public API, not a page of the board being read."""
+    def get_json(self, url: str, method: str = "GET", body: dict | None = None, pace: bool = True,
+                 goal: str | None = None, page_url: str | None = None):
+        """`pace=False`: a quick lookup on another site's public API, not a page of the board being read.
+        When ``goal`` is given and Unbrowse already holds a learned route (``browser='never'``), replays it first."""
+        if goal and method == "GET" and self.unbrowse is not None and getattr(self.unbrowse, "enabled", False):
+            try:
+                ub = self.unbrowse_do(goal, url=page_url or url, browser="never")
+                if ub.get("ok") and ub.get("data") is not None:
+                    return ub["data"]
+            except Exception:
+                pass
         for attempt in (1, 2):
             if pace:
                 self.wait_turn()
-            with httpx.Client(headers={"User-Agent": UA, "Accept": "application/json"}, timeout=30) as c:
+            with httpx.Client(headers={"User-Agent": UA, "Accept": "application/json"}, timeout=30,
+                              follow_redirects=True) as c:
                 r = c.post(url, json=body) if method == "POST" else c.get(url)
             if r.status_code == 429 and attempt == 1:
                 self._slow_down(url)
@@ -123,6 +157,24 @@ class SiteContext:
             if r.status_code >= 400:
                 raise PageUnavailable(f"HTTP {r.status_code}")
             return r.json()
+
+    def get_text(self, url: str, pace: bool = True) -> str:
+        """Plain HTTP GET for RSS feeds or public HTML pages when no browser is needed."""
+        for attempt in (1, 2):
+            if pace:
+                self.wait_turn()
+            with httpx.Client(headers={"User-Agent": UA, "Accept": "text/html, application/rss+xml, application/xml"},
+                              timeout=30, follow_redirects=True) as c:
+                r = c.get(url)
+            if r.status_code == 429 and attempt == 1:
+                self._slow_down(url)
+                continue
+            if r.status_code in (403, 429):
+                raise SiteBlocked(f"HTTP {r.status_code}")
+            if r.status_code >= 400:
+                raise PageUnavailable(f"HTTP {r.status_code}")
+            check_blocked(r.text, str(r.url))
+            return r.text
 
 
 _BLOCK_MARKERS = ["just a moment...", "verify you are human", "captcha", "access denied", "unusual traffic",
@@ -484,6 +536,16 @@ class IndeedSite:
         jk = indeed_job_key((parse_qs(urlparse(listing.url).query).get("jk") or [""])[0])
         if not jk:
             raise PageUnavailable("not an Indeed job link")
+        # Try a learned Unbrowse route first (no card click / minimized window required when learned).
+        ub_fn = getattr(ctx, "unbrowse_do", None)
+        ub = ub_fn("get Indeed job posting details", url=listing.url, inputs={"jk": jk}, browser="never") if callable(ub_fn) else {}
+        if ub.get("ok") and ub.get("data") is not None:
+            try:
+                p = self.posting_from_job(ub["data"], listing)
+                if p.text:
+                    return p
+            except PageUnavailable:
+                pass
         try:
             data = ctx.click_json(f"a[data-jk='{jk}']", [f"/viewjob?jk={jk}", ('"operationName":"Viewjob"', jk)],
                                   tab=self.TAB)
@@ -584,17 +646,76 @@ def apply_site(source: str, apply_url: str) -> str:
     return "mycareersfuture" if is_mcf_url(apply_url) else source
 
 
+from . import extra_sites as _extra_sites
+
+# Single source of truth for every job source in JobHunt.
+SITE_REGISTRY: dict[str, dict] = {
+    "jobstreet": {
+        "label": "JobStreet",
+        "group": "Singapore & APAC",
+        "domains": ("jobstreet.com",),
+        "login_url": "https://sg.jobstreet.com/oauth/login",
+        "status": "Reads JobStreet search pages via Unbrowse (or built-in browser fallback).",
+        "factory": lambda s: JobStreetSite(),
+    },
+    "indeed": {
+        "label": "Indeed",
+        "group": "Singapore & APAC",
+        "domains": ("indeed.com",),
+        "login_url": "https://secure.indeed.com/account/login",
+        "status": "Reads the newest 15 Indeed jobs per keyword (more when signed in). Uses Unbrowse routes & per-site session when connected.",
+        "factory": lambda s: IndeedSite(),
+    },
+    "linkedin": {
+        "label": "LinkedIn",
+        "group": "Singapore & APAC",
+        "domains": ("linkedin.com",),
+        "login_url": "https://www.linkedin.com/login",
+        "status": "Reads LinkedIn job pages via Unbrowse (or public guest pages). If rate-limited or sign-in walled, the hunt skips it.",
+        "factory": lambda s: LinkedInSite(),
+    },
+    "mycareersfuture": {
+        "label": "MyCareersFuture",
+        "group": "Singapore & APAC",
+        "domains": ("mycareersfuture.gov.sg",),
+        "login_url": "",
+        "status": "Uses MyCareersFuture's public job search. Applying needs Singpass, so every job from here "
+                  "comes back to you as Apply yourself.",
+        "factory": lambda s: MyCareersFutureSite(),
+    },
+    **_extra_sites.register_all(),
+    "demo": {
+        "label": "Practice board",
+        "group": "Practice",
+        "domains": (),
+        "login_url": "",
+        "status": "Built-in fake jobs for practice. Nothing leaves your PC.",
+        "factory": lambda s: DemoSite((s or {}).get("demo_board_url") or "http://127.0.0.1:8765/demo"),
+    },
+}
+
 # Where you apply for a job, for the Applications page's filter (in this order there).
-APPLIED_ON = {"jobstreet": "JobStreet", "indeed": "Indeed", "linkedin": "LinkedIn", "mycareersfuture": "MyCareersFuture",
-              "company": "Company site", "demo": "Practice board"}
-_BOARD_DOMAINS = {"jobstreet": "jobstreet.com", "indeed": "indeed.com", "linkedin": "linkedin.com"}
+APPLIED_ON = {
+    "jobstreet": "JobStreet",
+    "indeed": "Indeed",
+    "linkedin": "LinkedIn",
+    "mycareersfuture": "MyCareersFuture",
+    **{k: v["label"] for k, v in SITE_REGISTRY.items()
+       if k not in ("jobstreet", "indeed", "linkedin", "mycareersfuture", "demo", "greenhouse", "lever", "ashby", "unbrowse_custom")},
+    "company": "Company site",
+    "demo": "Practice board",
+}
+_BOARD_DOMAINS = {
+    k: v["domains"]
+    for k, v in SITE_REGISTRY.items()
+    if k in APPLIED_ON and k not in ("mycareersfuture", "company", "demo") and v.get("domains")
+}
 
 
 def applied_on(source: str, apply_url: str) -> str:
     """Where a job's application is made (a key of APPLIED_ON): MyCareersFuture when the apply link goes there,
-    the board itself when the link stays on it (JobStreet, LinkedIn, Indeed's own apply), "company" for the
-    employer's site (an Indeed "Apply on company site" link, or any other address), the practice board for
-    its fake jobs."""
+    the board itself when the link stays on it, "company" for the employer's own site / direct ATS, and "demo"
+    for the practice board."""
     if is_mcf_url(apply_url):
         return "mycareersfuture"
     if source == "demo":
@@ -605,7 +726,10 @@ def applied_on(source: str, apply_url: str) -> str:
         return source if source in APPLIED_ON else "company"
     if u.path.startswith("/applystart"):  # Indeed's redirect to the company's own page
         return "company"
-    return next((key for key, d in _BOARD_DOMAINS.items() if host == d or host.endswith("." + d)), "company")
+    for key, domains in _BOARD_DOMAINS.items():
+        if any(host == d or host.endswith("." + d) for d in domains):
+            return key
+    return "company"
 
 
 def _fill_from_listing(p: Posting, listing: Listing) -> Posting:
@@ -619,19 +743,7 @@ def _fill_from_listing(p: Posting, listing: Listing) -> Posting:
 
 
 def get_site(key: str, settings: dict):
-    if key == "demo":
-        return DemoSite(settings.get("demo_board_url") or "http://127.0.0.1:8765/demo")
-    return {"mycareersfuture": MyCareersFutureSite, "linkedin": LinkedInSite, "jobstreet": JobStreetSite,
-            "indeed": IndeedSite}[key]()
+    return SITE_REGISTRY[key]["factory"](settings)
 
 
-SITE_STATUS = {
-    "demo": "Built-in fake jobs for practice. Nothing leaves your PC.",
-    "mycareersfuture": "Uses MyCareersFuture's public job search. Applying needs Singpass, so every job from here "
-                       "comes back to you as Apply yourself.",
-    "linkedin": "Reads LinkedIn's public job pages. LinkedIn rate-limits hard; if it shows its sign-in wall the hunt skips it.",
-    "jobstreet": "Reads JobStreet search pages in the browser. Checked against the live site in Oct 2026.",
-    "indeed": "Reads the newest 15 Indeed jobs for each keyword (more pages if you log in to Indeed). While it "
-              "searches, JobHunt's browser opens as a window on your taskbar: Indeed turns away hidden browsers. If "
-              "Indeed asks you to prove you're human, the hunt skips it and tells you how to tick the check yourself.",
-}
+SITE_STATUS = {k: v["status"] for k, v in SITE_REGISTRY.items()}

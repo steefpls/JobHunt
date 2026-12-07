@@ -2,12 +2,12 @@
 {% block title %}Connections{% endblock %}
 {% block content %}
 <div class="pagehead"><div><h1>Connections</h1>
-  <p class="sub">Your AI key and job-site logins. Keys and passwords are stored in <b>Windows Credential Manager</b>, never in a file, and never shown to the AI.</p></div></div>
+  <p class="sub">Your AI key, Unbrowse runtime, encrypted password manager vault, and job-site sessions. Secrets stay in <b>{{ keyring_label() }}</b> or your local Unbrowse vault, never in a plain file, and never shown to the AI.</p></div></div>
 
 <div class="card" id="aikey">
   <div class="cardhead"><h2>{{ icon("key-round") }}AI key</h2>
     <span class="muted">Using <b>{{ providers[settings.provider] }}</b> · <a href="/settings">change</a></span></div>
-  <table class="statustable">
+  <div class="tablewrap"><table class="statustable">
     {% for p, label in providers.items() %}
     <tr><td>{{ label }}</td>
       <td>{% if keys[p] %}<span class="badge Applied">{{ icon("check", "sm") }}saved</span>{% else %}<span class="badge">not set</span>{% endif %}</td>
@@ -19,7 +19,7 @@
         {% endif %}
       </td></tr>
     {% endfor %}
-  </table>
+  </table></div>
   <form method="post" action="/accounts/apikey" class="row" style="margin-top:12px" autocomplete="off" data-guard>
     <div style="flex:0 1 360px"><label for="f_provider">Provider</label>
       <select id="f_provider" name="provider">{% for p, label in providers.items() %}<option value="{{ p }}" {{ 'selected' if p == settings.provider }}>{{ label }}</option>{% endfor %}</select></div>
@@ -28,8 +28,226 @@
   </form>
 </div>
 
+<div class="card" id="unbrowse">
+  <div class="cardhead">
+    <h2>{{ icon("sparkles") }}Unbrowse (direct site access &amp; vault)</h2>
+    {% if ub_connected and ub_status.agent_connected %}
+      <span class="badge LoggedIn">{{ icon("check", "sm") }}Connected{% if ub_status.routes_count %} · {{ ub_status.routes_count }} routes{% endif %}</span>
+    {% elif ub_status.node_reachable %}
+      <span class="badge Ready">Running · connect key</span>
+    {% elif not settings.unbrowse.enabled %}
+      <span class="badge">Turned off</span>
+    {% else %}
+      <span class="badge LoggedOut">Not running</span>
+    {% endif %}
+  </div>
+  <p class="muted">Unbrowse turns job boards and company career sites into direct first-party calls, keeps separate signed-in sessions per site, and holds your encrypted password manager vault on this computer. When Unbrowse isn't running, JobHunt falls back automatically to its built-in browser.</p>
+
+  {% if ub_status.node_reachable and not ub_status.saved_token %}
+  <div class="actions" style="margin-bottom:10px">
+    <form method="post" action="/accounts/unbrowse/connect" class="inline" data-busy="Connecting…">
+      <button class="btn primary">{{ icon("sparkles") }}Create dedicated JobHunt connection</button>
+    </form>
+    {% if ub_status.agent_connected %}<span class="hint">Currently using local connection ({{ ub_status.agent_name }}).</span>{% endif %}
+  </div>
+  {% elif ub_status.saved_token %}
+  <div class="actions" style="margin-bottom:10px">
+    <span class="badge Applied">{{ icon("check", "sm") }}Dedicated key saved</span>
+    <form method="post" action="/accounts/unbrowse/token/delete" class="inline" data-confirm="Remove JobHunt's saved Unbrowse connection key?" data-confirm-title="Disconnect key?" data-confirm-ok="Remove" data-confirm-danger>
+      <button class="btn small danger">{{ icon("trash-2") }}Remove key</button>
+    </form>
+  </div>
+  {% elif settings.unbrowse.enabled and not ub_status.sdk_available %}
+  <p class="hint">The optional <code>unbrowse</code> Python package isn't installed in this environment yet. Re-run <code>./setup.sh</code> to install it.</p>
+  {% elif settings.unbrowse.enabled %}
+  <p class="hint">Open the Unbrowse app (or run <code>unbrowse start</code>) on this computer and refresh this page. Install Unbrowse at <a href="https://unbrowse.ai/#install" target="_blank" rel="noopener">unbrowse.ai</a>.</p>
+  {% endif %}
+
+  <form method="post" action="/accounts/unbrowse/settings" style="margin-top:8px">
+    <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if settings.unbrowse.enabled }}> Use Unbrowse for job searches, company lookups, ad checks, reply checks, and applying</label>
+    <label class="check"><input type="checkbox" name="auto_learn" {{ 'checked' if settings.unbrowse.auto_learn }}> Automatically learn new site routes when visiting a board for the first time</label>
+    <label class="check"><input type="checkbox" name="vault_enabled" {{ 'checked' if settings.unbrowse.vault_enabled }}> Fill saved passwords and 2-step codes directly from the Unbrowse password manager</label>
+    <label class="check"><input type="checkbox" name="ask_owner_on_apply" {{ 'checked' if settings.unbrowse.ask_owner_on_apply }}> Pause and show me the page in Unbrowse when an application hits a human check or unsaved 2-step code</label>
+    <details class="nice">
+      <summary>Connection options (local address &amp; manual key)</summary>
+      <label for="ub_node_url">Local Unbrowse address <span class="hint">leave blank for default ({{ ub_status.node_url }}); localhost / 127.0.0.1 only</span></label>
+      <input type="text" id="ub_node_url" name="node_url" value="{{ settings.unbrowse.node_url }}" placeholder="http://127.0.0.1:7788" autocomplete="off">
+    </details>
+    <div class="actions"><button class="btn small primary">{{ icon("check") }}Save Unbrowse settings</button></div>
+  </form>
+
+  <details class="nice">
+    <summary>Paste an existing Unbrowse connection key instead</summary>
+    <form method="post" action="/accounts/unbrowse/token" class="row" autocomplete="off" style="margin-top:8px">
+      <div><label for="f_ub_tok">Connection key</label><input type="password" id="f_ub_tok" name="agent_token" autocomplete="new-password" required minlength="8" placeholder="paste key here"></div>
+      <div style="flex:0 0 auto"><button class="btn small primary">{{ icon("check") }}Save key</button></div>
+    </form>
+  </details>
+</div>
+
+<div class="card" id="vault">
+  <div class="cardhead">
+    <h2>{{ icon("key-round") }}Password manager vault</h2>
+    {% if ub_connected %}
+      <span class="badge LoggedIn">{{ icon("check", "sm") }}{{ vault_summary.total_logins }} saved</span>
+    {% else %}
+      <span class="badge">Start Unbrowse to manage vault</span>
+    {% endif %}
+  </div>
+  <p class="muted">Store Workday, Greenhouse, Lever, LinkedIn, and other application logins in your local encrypted Unbrowse vault — or import an export CSV from <b>1Password, Bitwarden, Apple Passwords, Chrome, Edge, Firefox, LastPass, or Dashlane</b>. Passwords and 2-step codes stay sealed inside Unbrowse and are typed only on their exact matching site; neither JobHunt nor the AI ever sees them.</p>
+
+  {% if ub_connected %}
+  <div class="statpills">
+    <span class="pill"><b>{{ vault_summary.job_logins }}</b> job &amp; ATS logins</span>
+    <span class="pill"><b>{{ vault_summary.total_logins }}</b> total logins</span>
+    {% if vault_summary.keychain_logins %}<span class="pill"><b>{{ vault_summary.keychain_logins }}</b> from macOS Keychain</span>{% endif %}
+    <span class="pill"><b>{{ vault_summary.totp_count }}</b> with 2FA codes</span>
+    <span class="pill">Passkeys: <b>{{ 'on' if passkeys.on else 'off' }}</b></span>
+  </div>
+
+  <div class="vaultbar">
+    <div class="vaultsearch">
+      <label for="vaultSearch" class="sr">Search vault logins</label>
+      <input type="search" id="vaultSearch" placeholder="Search {{ vault_summary.total_logins }} saved logins by site or email…" autocomplete="off">
+    </div>
+    <label class="check" style="margin:0"><input type="checkbox" id="vaultJobOnly"> Job sites &amp; ATS only</label>
+    <span class="hint" id="vaultShownCount" style="margin:0">Showing {{ vault_logins|length }} of {{ vault_summary.total_logins }}</span>
+  </div>
+
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th>Site</th><th>Account</th><th>Type</th><th>Auto-fill</th><th></th></tr></thead>
+      <tbody id="vaultRows">
+        {% for item in vault_logins %}
+        <tr>
+          <td><b>{{ item.site }}</b>{% if item.is_job_site %} <span class="pill">job site</span>{% endif %}</td>
+          <td>{{ item.account }}</td>
+          <td><span class="badge">{{ item.source if item.source != 'vault' else item.kind }}</span>{% if item.has_code %} <span class="badge Applied">2FA code</span>{% endif %}</td>
+          <td><span class="badge {{ 'LoggedOut' if item.blocked else 'LoggedIn' }}">{{ 'Blocked' if item.blocked else 'Ready' }}</span></td>
+          <td class="right nowrap">
+            <form method="post" action="/accounts/vault/block" class="inline">
+              <input type="hidden" name="site" value="{{ item.site }}">
+              <input type="hidden" name="blocked" value="{{ '0' if item.blocked else '1' }}">
+              <button class="btn small">{{ 'Allow' if item.blocked else 'Block' }}</button>
+            </form>
+            {% if item.source == 'vault' and item.kind == 'derived' %}
+            <form method="post" action="/accounts/vault/rotate" class="inline">
+              <input type="hidden" name="site" value="{{ item.site }}">
+              <input type="hidden" name="account" value="{{ item.account }}">
+              <button class="btn small">Rotate</button>
+            </form>
+            {% endif %}
+            {% if item.source == 'vault' %}
+            <form method="post" action="/accounts/vault/delete" class="inline" data-confirm="Remove the saved login for {{ item.site }} ({{ item.account }}) from your Unbrowse vault?" data-confirm-title="Remove vault login?" data-confirm-ok="Remove" data-confirm-danger>
+              <input type="hidden" name="site" value="{{ item.site }}">
+              <input type="hidden" name="account" value="{{ item.account }}">
+              <button class="btn small danger">Remove</button>
+            </form>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="muted">No logins in your Unbrowse vault yet. Add one below or import from your password manager.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3 class="mt4">Add login to vault</h3>
+  <form method="post" action="/accounts/vault/add" autocomplete="off" style="margin-top:8px">
+    <div class="row">
+      <div><label for="v_site">Site domain</label><input type="text" id="v_site" name="site" placeholder="myworkdayjobs.com" required></div>
+      <div><label for="v_account">Email / username</label><input type="text" id="v_account" name="account" placeholder="you@example.com" required autocomplete="off"></div>
+      <div style="flex:0 1 210px"><label for="v_kind">Password mode</label>
+        <select id="v_kind" name="kind">
+          <option value="stored">Store existing password</option>
+          <option value="derived">Generate unique password</option>
+        </select></div>
+    </div>
+    <div class="row">
+      <div id="v_pw_wrap"><label for="v_password">Password</label><input type="password" id="v_password" name="password" autocomplete="new-password" placeholder="sealed locally; never shown"></div>
+      <div><label for="v_totp">2-step authenticator key <span class="hint">(optional: Base32 or otpauth://)</span></label><input type="password" id="v_totp" name="totp_key" autocomplete="new-password" placeholder="optional TOTP key"></div>
+    </div>
+    <div class="actions">
+      <button class="btn primary" id="vaultAddBtn">{{ icon("check") }}Save to vault</button>
+    </div>
+  </form>
+
+  <details class="nice">
+    <summary>{{ icon("upload", "sm") }} Import from 1Password, Bitwarden, Apple Passwords, Chrome, Firefox or LastPass (CSV)</summary>
+    <form method="post" action="/accounts/vault/import" enctype="multipart/form-data" style="margin-top:8px" autocomplete="off">
+      <p class="hint">Export a CSV from your password manager or browser, upload it here, and delete the temporary CSV file once imported. Unbrowse seals every login locally and never echoes row values.</p>
+      <label for="v_csv_file">Password export CSV file</label>
+      <input type="file" id="v_csv_file" name="csv_file" accept=".csv,text/csv">
+      <label for="v_csv_text">Or paste CSV text</label>
+      <textarea id="v_csv_text" name="csv_text" class="plain" style="min-height:80px" placeholder="name,url,username,password,otp"></textarea>
+      <div class="actions"><button class="btn small primary">{{ icon("upload") }}Import into vault</button></div>
+    </form>
+  </details>
+
+  <details class="nice">
+    <summary>Add or update a 2-step code key on an existing vault login</summary>
+    <form method="post" action="/accounts/vault/totp" class="row" style="margin-top:8px" autocomplete="off">
+      <div><label for="t_site">Site domain</label><input type="text" id="t_site" name="site" required placeholder="linkedin.com"></div>
+      <div><label for="t_acct">Account</label><input type="text" id="t_acct" name="account" required placeholder="you@example.com"></div>
+      <div><label for="t_key">Setup key or otpauth://</label><input type="password" id="t_key" name="totp_key" required autocomplete="new-password"></div>
+      <div style="flex:0 0 auto"><button class="btn small primary">{{ icon("check") }}Save 2FA key</button></div>
+    </form>
+  </details>
+
+  {% if logins %}
+  <div class="actions" style="margin-top:12px">
+    <form method="post" action="/accounts/vault/migrate" class="inline">
+      <button class="btn small">{{ icon("refresh-cw") }}Copy {{ logins|length }} legacy keyring login{{ 's' if logins|length != 1 }} into Unbrowse vault</button>
+    </form>
+  </div>
+  {% endif %}
+  {% else %}
+  <p class="hint mb0">Once Unbrowse is running on this computer, your saved logins, macOS Login Keychain entries, 2-step codes, and CSV importer appear right here.</p>
+  {% endif %}
+</div>
+
+{% if ub_connected and board_sessions %}
+<div class="card" id="sessions">
+  <div class="cardhead">
+    <h2>{{ icon("log-in") }}Job-board sessions (one-click browser import)</h2>
+    <span class="muted">{{ vault_summary.job_sessions }} active</span>
+  </div>
+  <p class="muted">Already signed in to a job board in Chrome, Arc, Edge, or Brave? Import <b>only that single site's cookies</b> into Unbrowse — JobHunt never sweeps other websites. Or press <b>Sign in</b> to log in inside the Unbrowse window.</p>
+  <div class="tablewrap"><table class="statustable">
+    {% for bs in board_sessions %}
+    <tr>
+      <td><b>{{ bs.label }}</b> <span class="hint">{{ bs.host }}</span></td>
+      <td>
+        {% if bs.cookies > 0 %}<span class="badge LoggedIn">{{ icon("check", "sm") }}Session active ({{ bs.cookies }})</span>
+        {% elif bs.vault_count > 0 %}<span class="badge Ready">{{ bs.vault_count }} login{{ 's' if bs.vault_count != 1 }} in vault</span>
+        {% else %}<span class="badge">No session</span>{% endif %}
+      </td>
+      <td class="right nowrap">
+        <form method="post" action="/accounts/unbrowse/session/import" class="inline" data-busy="Importing…">
+          <input type="hidden" name="host" value="{{ bs.host }}">
+          <button class="btn small">{{ icon("download") }}Import session</button>
+        </form>
+        <form method="post" action="/accounts/unbrowse/signin" class="inline">
+          <input type="hidden" name="url" value="{{ bs.url }}">
+          <input type="hidden" name="label" value="{{ bs.label }}">
+          <button class="btn small">{{ icon("log-in") }}Sign in</button>
+        </form>
+        {% if bs.cookies > 0 %}
+        <form method="post" action="/accounts/unbrowse/session/forget" class="inline">
+          <input type="hidden" name="host" value="{{ bs.host }}">
+          <button class="btn small danger">{{ icon("trash-2") }}Clear</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </table></div>
+</div>
+{% endif %}
+
 <div class="card" id="sitelogins">
-  <h2>Job-site logins (in the JobHunt browser)</h2>
+  <h2>Job-site logins (built-in fallback browser)</h2>
   <p class="muted">Press <b>Log in</b> to open a browser window. Log in yourself (Singpass, 2-step codes and captchas are fine),
     then close the window. JobHunt keeps that session for hunts and applications, and checks below that it worked.
     It never sees or stores these passwords.</p>
@@ -38,7 +256,7 @@
     <form method="post" action="/accounts/browser/close" class="inline"><button class="btn small">Close it for me</button></form></span></div>
   {% elif checking or check_waiting %}<div id="loginChecking" class="busyline" style="margin:8px 0">{{ icon("loader-circle", "spin") }}<span><span class="badge Ready">Checking your logins…</span>
     This page updates by itself in a few seconds.</span></div>{% endif %}
-  <table class="statustable">
+  <div class="tablewrap"><table class="statustable">
     {% for key, (label, url) in login_sites.items() %}{% set st = login_status.get(key) %}
     <tr><td><b>{{ label }}</b></td>
       <td>{% if browser_open or checking or check_waiting %}<span class="badge" aria-label="Checking">{{ icon("loader-circle", "sm spin") }}</span>
@@ -52,7 +270,7 @@
         <button class="btn small {{ 'primary' if st and st.state == 'out' }}" {{ 'disabled' if browser_open or checking or status.busy }}>
           {{ icon("log-in") }}{{ "Log in again" if st and st.state == "in" else "Log in" }}</button></form></td></tr>
     {% endfor %}
-  </table>
+  </table></div>
   <div class="actions">
     <form method="post" action="/accounts/check" class="inline"><button class="btn small" {{ 'disabled' if browser_open or checking or status.busy }}>{{ icon("refresh-cw") }}Check again</button></form>
   </div>
@@ -63,10 +281,9 @@
 </div>
 
 <div class="card" id="logins">
-  <h2>Saved logins for application sites (optional)</h2>
-  <p class="muted">Some jobs send you to a company application site (Workday, Greenhouse...) that needs an account. If you save a
-    login here, the apply step can sign in: it asks the app to type the password and never sees it. A password is only ever
-    typed into a password box, and only on the sites you list (the list is required). Without a saved login, those jobs are marked
+  <h2>Saved logins in {{ keyring_label() }} (fallback / optional)</h2>
+  <p class="muted">Prefer the <b>Password manager vault</b> above when using Unbrowse. Logins saved here work in the built-in browser too: a password is only ever
+    typed into a password box, and only on the sites you list (the list is required). Without a saved login, account-walled jobs are marked
     <b>Needs you</b> with the link.</p>
   {% if logins %}
   <div class="tablewrap"><table>
@@ -75,7 +292,7 @@
     <tr><td><b>{{ l.name }}</b></td>
       <td>{{ 'saved' if l.has_user else '—' }}</td><td>{{ '••••••• saved' if l.has_pw else '—' }}</td>
       <td>{% if l.domains %}{{ l.domains|join(", ") }}{% else %}<span class="badge Error">none: not used anywhere</span> save it again with a site list{% endif %}</td>
-      <td class="right"><form method="post" action="/accounts/logins/delete" class="inline" data-confirm="The username and password saved as '{{ l.name }}' are removed from Windows Credential Manager." data-confirm-title="Delete this login?" data-confirm-ok="Delete login" data-confirm-danger>
+      <td class="right"><form method="post" action="/accounts/logins/delete" class="inline" data-confirm="The username and password saved as '{{ l.name }}' are removed from {{ keyring_label() }}." data-confirm-title="Delete this login?" data-confirm-ok="Delete login" data-confirm-danger>
         <input type="hidden" name="name" value="{{ l.name }}"><button class="btn small danger">{{ icon("trash-2") }}Delete</button></form></td></tr>
     {% endfor %}
   </table></div>
@@ -91,4 +308,7 @@
     <div class="actions"><button class="btn primary">{{ icon("check") }}Save login</button></div>
   </form>
 </div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ static_url('vault.js') }}"></script>
 {% endblock %}

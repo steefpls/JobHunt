@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [staging, main, "release/**"]
+  push:
+    branches: [staging, main, "release/**"]
+    tags: ["v*"]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      JOBHUNT_NO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+          python -m pip install "unbrowse @ git+https://github.com/unbrowse-ai/unbrowse-core.git#subdirectory=unbrowse-sdk/python"
+
+      - name: Install headless Chromium
+        run: python -m playwright install --with-deps chromium
+
+      - name: Syntax, SDK, and strict-CSP check
+        run: |
+          python -m compileall -q jobhunt tests .contracts
+          python -c "from jobhunt import unbrowse_client, sites; assert unbrowse_client.sdk_available(), 'official unbrowse SDK missing'; assert len(sites.SITE_REGISTRY) == 25, len(sites.SITE_REGISTRY)"
+
+      - name: Run full test suite
+        run: python -m pytest -q --tb=short
+
+      - name: Run Chromium desktop & mobile UI witness
+        run: python .contracts/regressions/test_surface_ui.py
+
+  release:
+    name: Publish GitHub Release
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+    needs: [test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create release with generated notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi

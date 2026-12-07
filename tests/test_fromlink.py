@@ -33,7 +33,10 @@ S = {"demo_board_url": "http://127.0.0.1:9/demo"}
     ("https://sg.indeed.com/jobs?q=python&vjk=1f2e3d4c5b6a7980", "indeed",
      "https://sg.indeed.com/viewjob?jk=1f2e3d4c5b6a7980", {}),
     ("http://127.0.0.1:9/demo/job/1", "demo", "http://127.0.0.1:9/demo/job/1", {}),
-    ("https://boards.greenhouse.io/lumen/jobs/123456", "", "https://boards.greenhouse.io/lumen/jobs/123456", {}),
+    ("https://boards.greenhouse.io/lumen/jobs/123456", "greenhouse",
+     "https://boards.greenhouse.io/lumen/jobs/123456", {"board": "lumen", "job_id": "123456"}),
+    ("https://careers.lumen-example.com/jobs/123456", "",
+     "https://careers.lumen-example.com/jobs/123456", {}),
     ("https://www.jobstreet.com/about", "", "https://www.jobstreet.com/about", {}),  # not a job: read as a page
 ])
 def test_recognise(url, key, canonical, extra):

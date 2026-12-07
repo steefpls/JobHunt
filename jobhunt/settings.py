@@ -37,11 +37,58 @@ PROVIDER_DEFAULT_MODELS = {
 }
 
 SITES = {
+    # Singapore & APAC job boards
     "mycareersfuture": "MyCareersFuture (SG)",
     "jobstreet": "JobStreet (SG)",
     "linkedin": "LinkedIn Jobs",
     "indeed": "Indeed SG",
+    "glints": "Glints (SG / SEA)",
+    "nodeflair": "NodeFlair (SG Tech)",
+    "fastjobs": "FastJobs (SG)",
+    "foundit": "foundit (SG / APAC)",
+    "efinancialcareers": "eFinancialCareers (Finance & Tech)",
+    "glassdoor": "Glassdoor (SG / Global)",
+    "careersgov": "Careers@Gov (SG Public Service)",
+    # Startup, tech & global remote boards
+    "wellfound": "Wellfound (Startups)",
+    "yc_jobs": "YC Work at a Startup",
+    "hn_hiring": "Hacker News: Who is Hiring",
+    "remotive": "Remotive (Remote Tech)",
+    "remoteok": "RemoteOK (Remote)",
+    "himalayas": "Himalayas (Remote)",
+    "jobicy": "Jobicy (Remote)",
+    "weworkremotely": "We Work Remotely",
+    "arbeitnow": "Arbeitnow (Tech & Visa)",
+    # Direct company ATS boards & custom Unbrowse URLs
+    "greenhouse": "Greenhouse (Company boards)",
+    "lever": "Lever (Company boards)",
+    "ashby": "Ashby (Company boards)",
+    "unbrowse_custom": "Custom job boards (via Unbrowse)",
+    # Built-in practice site
     "demo": "Practice board (fake jobs, safe to try)",
+}
+
+SITE_GROUPS = [
+    ("Singapore & APAC", [
+        "mycareersfuture", "jobstreet", "linkedin", "indeed",
+        "glints", "nodeflair", "fastjobs", "foundit",
+        "efinancialcareers", "glassdoor", "careersgov",
+    ]),
+    ("Startups, Tech & Remote", [
+        "wellfound", "yc_jobs", "hn_hiring",
+        "remotive", "remoteok", "himalayas", "jobicy",
+        "weworkremotely", "arbeitnow",
+    ]),
+    ("Direct Company ATS & Custom", [
+        "greenhouse", "lever", "ashby", "unbrowse_custom",
+    ]),
+    ("Practice", ["demo"]),
+]
+
+DEFAULT_ATS_BOARDS = {
+    "greenhouse": ["stripe", "coinbase", "airbnb", "figma", "anthropic", "cloudflare", "datadog"],
+    "lever": ["palantir", "binance"],
+    "ashby": ["linear", "openai", "ramp", "supabase", "notion"],
 }
 
 DEFAULTS = {
@@ -68,9 +115,28 @@ DEFAULTS = {
         "avoid_words": ["intern", "internship"],  # skipped without spending tokens
     },
     # Saved logins for application sites. Only the name and the allowed sites are
-    # kept here; the username and password are in Windows Credential Manager.
+    # kept here; the username and password are in the OS keyring (or Unbrowse vault).
     "logins": [],  # [{"name": "default", "domains": ["greenhouse.io"]}]
-    "notify": True,  # Windows notifications (from the browser tab) when a hunt finishes or a job needs you
+    # Native Unbrowse node integration (local 127.0.0.1 node; token kept in OS keyring).
+    "unbrowse": {
+        "enabled": True,
+        "node_url": "",  # empty = auto-detect local node (default http://127.0.0.1:7788)
+        "auto_start": False,
+        "auto_learn": True,
+        "vault_enabled": True,
+        "ask_owner_on_apply": True,
+    },
+    # Non-secret password manager policy: sites blocked from auto-fill, plus optional extra domains per vault site.
+    "vault_policy": {
+        "blocked_sites": [],
+        "extra_domains": {},  # {"myworkdayjobs.com": ["wd5.myworkdayjobs.com"]}
+    },
+    # Direct company ATS board slugs (configurable on Preferences).
+    "ats": copy.deepcopy(DEFAULT_ATS_BOARDS),
+    # User-defined job board / careers search URLs read via Unbrowse route learning.
+    # Each entry: {"name": "...", "url": "https://example.com/jobs?q={query}", "enabled": True}
+    "custom_sources": [],
+    "notify": True,  # Desktop notifications (from the browser tab) when a hunt finishes or a job needs you
     "custom_prices": {},  # {"model-id": {"in": usd_per_million, "out": usd_per_million}}
     "demo_board_url": "",  # set automatically to this server's /demo; tests override it
 }

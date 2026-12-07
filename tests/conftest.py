@@ -85,6 +85,15 @@ def no_internet_lookups(monkeypatch):
     monkeypatch.setattr(marketpay, "http_post", no_post)
     monkeypatch.setattr(company_sources, "GAP_S", 0)
     monkeypatch.setattr(company_sources, "RETRY_WAIT_S", 0)
+    # Keep tests isolated from any live local Unbrowse node unless a test explicitly supplies one.
+    from jobhunt import unbrowse_client
+
+    def _offline_unbrowse(settings=None, *, session=None, timeout=90.0):
+        base = dict(settings or {})
+        base["unbrowse"] = {**(base.get("unbrowse") or {}), "enabled": False}
+        return unbrowse_client.UnbrowseRuntime(settings=base, session=session, timeout=timeout, allow_cli_token=False)
+
+    monkeypatch.setattr(unbrowse_client, "get_runtime", _offline_unbrowse)
 
 
 @pytest.fixture(autouse=True)

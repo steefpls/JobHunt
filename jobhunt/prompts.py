@@ -235,10 +235,11 @@ def company_prompt(company: str, role: str, sources) -> tuple[str, str]:
 
 def apply_system_prompt(allow_register: bool) -> str:
     account_rule = (
-        "If the site needs an account: sign in with a saved login if one is listed (type_secret). "
-        + ("You may create a new account using a saved login's username and password. " if allow_register else
+        "If the site needs an account: sign in with a saved login or password-manager vault reference if one is listed (type_secret). "
+        + ("You may create a new account using a saved login or type_secret(field='new_password') to generate and save a unique password in the vault. " if allow_register else
            "Do NOT create new accounts; if there is no saved login for this site, finish with needs_you. ")
-        + "If it asks for an emailed or texted code, a captcha, or Singpass, finish with needs_you."
+        + "If it asks for a 2-step authenticator code and a vault reference has a 2-step code saved, use type_secret(field='code'). "
+        + "If it asks for an emailed or texted code, a captcha, or Singpass, use ask_owner if available or finish with needs_you."
     )
     return (
         "You fill in one job application in a web browser, one small step at a time, on behalf of the candidate.\n"
@@ -268,9 +269,23 @@ def apply_system_prompt(allow_register: bool) -> str:
 
 def apply_step_prompt(*, contact: dict, profile_text: str, job: dict, logins: list[dict], files: list[str],
                       action_log: list[str], page_view: str, step: int, max_steps: int,
-                      screening: dict | None = None) -> str:
+                      screening: dict | None = None, vault_logins: list[dict] | None = None,
+                      allow_register: bool = False) -> str:
     login_lines = [f"- {l['name']} (only for: {', '.join(l['domains'])})" for l in logins if l.get("domains")] \
         or ["- (none saved: account-walled sites must be handed to the candidate)"]
+    vault_block = ""
+    if vault_logins:
+        vlines = []
+        for vl in vault_logins[:10]:
+            extra = " [has 2-step code: field='code']" if vl.get("has_code") else ""
+            src = f" ({vl['source']})" if vl.get("source") and vl["source"] != "vault" else ""
+            vlines.append(f"- {vl['ref']} (site: {vl['site']}){src}{extra}")
+        if allow_register:
+            vlines.append("- For sign-up on this site, pass login='vault:new:<site>:<your-email>' with field='new_password'.")
+        vault_block = (
+            "Password manager logins for this site (use with type_secret; values stay inside Unbrowse):\n"
+            + "\n".join(vlines) + "\n\n"
+        )
     facts = {k: v for k, v in contact.items() if v}
     answers = {k: v for k, v in (screening or {}).items() if v}
     # Role and company come from the posting, and the action log quotes page labels:
@@ -283,6 +298,7 @@ def apply_step_prompt(*, contact: dict, profile_text: str, job: dict, logins: li
         + (json.dumps(answers, ensure_ascii=False) if answers else "(none saved)") + "\n\n"
         "Candidate facts (the only source for other answers):\n" + _cap(profile_text, 6000) + "\n\n"
         "Saved logins you can use with type_secret (names only):\n" + "\n".join(login_lines) + "\n\n"
+        + vault_block +
         "Files you can upload: " + ", ".join(files) + "\n\n"
         "What you have done so far (it quotes page labels, so it is web text too):\n"
         + untrusted("action_log", "\n".join(action_log[-25:]) if action_log else "(nothing yet)") + "\n\n"

@@ -24,7 +24,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup, escape
 
 from .. import (achievements, adcheck, company, db, demo_board, hunt, llm, login_check, marketpay, paths, profile,
-               refresh, render, secrets_store, tuning, updates)
+               refresh, render, secrets_store, tuning, unbrowse_client, updates, vault as vault_mod)
 from .. import ask as ask_mod
 from .. import browser as browser_mod
 from .. import settings as settings_mod
@@ -219,6 +219,7 @@ templates.env.globals["long_date"] = long_date  # "3 November 2026": an offer's 
 templates.env.globals["pay_text"] = pay_text  # "$5.5k-8k a month" on the cards
 templates.env.globals["no_reply_days"] = no_reply_days  # the "No reply yet" tag on Applied jobs
 templates.env.globals["ad_closed"] = adcheck.closed  # the ad has closed on its site
+templates.env.globals["keyring_label"] = secrets_store.keyring_label
 
 # MyCareersFuture isn't here: its applications need Singpass, so you finish them in your own browser
 # and a login in JobHunt's browser would never be used.
@@ -712,10 +713,17 @@ def create_app(port: int = 8765) -> FastAPI:
         if not job:
             return back("/", err="No such job.")
         folder = paths.jobs_dir() / job["folder"]
-        if folder.exists() and hasattr(os, "startfile"):
-            os.startfile(str(folder))  # opens Explorer on this PC
-            bring_explorer_forward(folder)
-            return back(f"/jobs/{job_id}", msg="Opened in File Explorer.")
+        if folder.exists():
+            if hasattr(os, "startfile"):
+                os.startfile(str(folder))  # opens Explorer on Windows
+                bring_explorer_forward(folder)
+                return back(f"/jobs/{job_id}", msg="Opened in File Explorer.")
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            try:
+                subprocess.Popen([opener, str(folder)])
+                return back(f"/jobs/{job_id}", msg="Opened folder.")
+            except OSError:
+                pass
         return back(f"/jobs/{job_id}", err=f"Folder: {folder}")
 
     @app.get("/files/{job_id}/{name}")
@@ -858,9 +866,57 @@ def create_app(port: int = 8765) -> FastAPI:
     # ── scope ──────────────────────────────────────────────────────────
     @app.get("/scope", response_class=HTMLResponse)
     def scope_page(request: Request):
+        s = settings_mod.load()
         text = profile.load_scope_text()
+        ats = s.get("ats") or settings_mod.DEFAULT_ATS_BOARDS
         return page(request, "scope.html", scope_text=text, guide=profile.scope_guide(),
-                    old_example=profile.scope_is_example(text), has_profile=bool(profile.load_profile().strip()))
+                    old_example=profile.scope_is_example(text), has_profile=bool(profile.load_profile().strip()),
+                    ats=ats, custom_sources=s.get("custom_sources") or [])
+
+    @app.post("/scope/sources")
+    def save_ats_sources(greenhouse: str = Form(""), lever: str = Form(""), ashby: str = Form("")):
+        import re as _re
+        def _clean_slugs(raw: str) -> list[str]:
+            out = []
+            for part in raw.replace(",", "\n").splitlines():
+                slug = _re.sub(r"[^a-zA-Z0-9._-]", "", part.strip().lower())
+                if slug and slug not in out:
+                    out.append(slug)
+            return out[:100]
+        settings_mod.update({"ats": {
+            "greenhouse": _clean_slugs(greenhouse),
+            "lever": _clean_slugs(lever),
+            "ashby": _clean_slugs(ashby),
+        }})
+        return back("/scope#sources", msg="Company ATS boards saved.")
+
+    @app.post("/scope/sources/custom/add")
+    def add_custom_source(name: str = Form(""), url: str = Form("")):
+        name = " ".join(name.split())[:80]
+        url = url.strip()
+        u = urlparse(url.replace("{query}", "test").replace("{keyword}", "test").replace("{location}", "sg").replace("{page}", "1"))
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return back("/scope#sources", err="Enter a valid https:// search URL for the job board.")
+        if unbrowse_client.is_loopback_url(f"{u.scheme}://{u.netloc}"):
+            return back("/scope#sources", err="Custom job boards must be ordinary public websites.")
+        label = name or u.hostname.removeprefix("www.")
+        s = settings_mod.load()
+        items = list(s.get("custom_sources") or [])
+        if any(str(x.get("url") or "").strip() == url for x in items):
+            return back("/scope#sources", warn="That job board URL is already saved.")
+        items.append({"name": label, "url": url, "enabled": True})
+        settings_mod.update({"custom_sources": items[:50]})
+        return back("/scope#sources", msg=f"Added custom job board '{label}'.")
+
+    @app.post("/scope/sources/custom/delete")
+    def delete_custom_source(index: int = Form(...)):
+        s = settings_mod.load()
+        items = list(s.get("custom_sources") or [])
+        if 0 <= index < len(items):
+            removed = items.pop(index)
+            settings_mod.update({"custom_sources": items})
+            return back("/scope#sources", msg=f"Removed '{removed.get('name', 'board')}'.")
+        return back("/scope#sources", err="That custom board was already removed.")
 
     def store_scope(keywords: str, location: str, avoid_words: str, scope_text: str) -> None:
         settings_mod.update({"scope": {
@@ -897,7 +953,28 @@ def create_app(port: int = 8765) -> FastAPI:
         return back("/hunt", msg="Drafting your preferences: under a minute. "
                                  "You'll be taken back to review them when it's done.")
 
-    # ── accounts: AI key, site logins, browser sessions ───────────────
+    # ── accounts: AI key, Unbrowse, password manager vault, sessions ──
+    def _unbrowse_ctx(s: dict):
+        rt = unbrowse_client.get_runtime(s)
+        vm = vault_mod.VaultManager(rt, s)
+        ub_status = rt.status()
+        ub_connected = bool(ub_status.get("node_reachable") and (ub_status.get("owner_available") or ub_status.get("agent_connected")))
+        return rt, vm, ub_status, ub_connected
+
+    SESSION_IMPORT_BOARDS = [
+        ("linkedin", "LinkedIn", "linkedin.com", "https://www.linkedin.com/login"),
+        ("jobstreet", "JobStreet", "jobstreet.com", "https://sg.jobstreet.com/oauth/login"),
+        ("indeed", "Indeed", "indeed.com", "https://secure.indeed.com/account/login"),
+        ("glints", "Glints", "glints.com", "https://glints.com/sg/login"),
+        ("nodeflair", "NodeFlair", "nodeflair.com", "https://www.nodeflair.com/users/sign_in"),
+        ("glassdoor", "Glassdoor", "glassdoor.sg", "https://www.glassdoor.sg/profile/login_input.htm"),
+        ("wellfound", "Wellfound", "wellfound.com", "https://wellfound.com/login"),
+        ("yc_jobs", "YC Work at a Startup", "workatastartup.com", "https://account.ycombinator.com/"),
+        ("fastjobs", "FastJobs", "fastjobs.sg", "https://www.fastjobs.sg/login/"),
+        ("foundit", "foundit", "foundit.sg", "https://www.foundit.sg/rio/login"),
+        ("efinancialcareers", "eFinancialCareers", "efinancialcareers.sg", "https://www.efinancialcareers.sg/login"),
+    ]
+
     @app.get("/accounts", response_class=HTMLResponse)
     def accounts_page(request: Request):
         start_pending_login_check()
@@ -907,9 +984,243 @@ def create_app(port: int = 8765) -> FastAPI:
         for l in s.get("logins", []):
             logins.append({**l, "has_user": secrets_store.has_secret(secrets_store.login_secret_name(l["name"], "username")),
                            "has_pw": secrets_store.has_secret(secrets_store.login_secret_name(l["name"], "password"))})
+        _, vm, ub_status, ub_connected = _unbrowse_ctx(s)
+        vault_summary = vm.summary(connected=True) if ub_connected else {
+            "connected": False, "total_logins": 0, "job_logins": 0, "keychain_logins": 0,
+            "totp_count": 0, "total_sessions": 0, "job_sessions": 0, "passkeys_on": False, "passkeys_count": 0,
+        }
+        vault_logins = vm.search_logins("", limit=25) if ub_connected else []
+        board_sessions = []
+        if ub_connected:
+            for bkey, blabel, bhost, burl in SESSION_IMPORT_BOARDS:
+                sess = vm.session_for_host(bhost)
+                vcount = len(vm.logins_for_host(bhost))
+                board_sessions.append({
+                    "key": bkey, "label": blabel, "host": bhost, "url": burl,
+                    "cookies": sess["cookies"] if sess else 0, "vault_count": vcount,
+                })
+        passkeys = vm.passkeys() if ub_connected else {"on": False, "never": [], "passkeys": []}
         return page(request, "accounts.html", keys=keys, providers=settings_mod.PROVIDERS, logins=logins,
                     login_sites=LOGIN_SITES, browser_open=login_browser_open(), checking=login_check_running(),
-                    check_waiting=_check_pending, login_status=login_check.load_status())
+                    check_waiting=_check_pending, login_status=login_check.load_status(),
+                    ub_status=ub_status, ub_connected=ub_connected, vault_summary=vault_summary,
+                    vault_logins=vault_logins, board_sessions=board_sessions, passkeys=passkeys)
+
+    @app.get("/api/unbrowse/status")
+    def api_unbrowse_status():
+        s = settings_mod.load()
+        _, vm, st, conn = _unbrowse_ctx(s)
+        return JSONResponse({"status": st, "vault": vm.summary() if conn else {"connected": False}})
+
+    @app.get("/api/vault/search")
+    def api_vault_search(q: str = "", job_only: int = 0, limit: int = 40, offset: int = 0):
+        """Return safe, zero-plaintext password-manager metadata matching ``q``."""
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return JSONResponse({"connected": False, "total": 0, "items": []})
+        lim = max(1, min(100, int(limit)))
+        off = max(0, int(offset))
+        only = bool(job_only)
+        items = vm.search_logins(q, job_only=only, limit=lim, offset=off)
+        total = vm.count_logins(q, job_only=only)
+        return JSONResponse({
+            "connected": True,
+            "total": total,
+            "items": [
+                {
+                    "site": r["site"], "account": r["account"], "kind": r["kind"], "source": r["source"],
+                    "has_code": r["has_code"], "ref": r["ref"], "code_ref": r["code_ref"],
+                    "is_job_site": r["is_job_site"], "blocked": r["blocked"],
+                }
+                for r in items
+            ],
+        })
+
+    @app.post("/accounts/unbrowse/settings")
+    async def save_unbrowse_settings(request: Request):
+        f = await request.form()
+        raw_url = str(f.get("node_url") or "").strip()
+        try:
+            clean_url = unbrowse_client.normalise_node_url(raw_url) if raw_url else ""
+        except ValueError as e:
+            return back("/accounts#unbrowse", err=str(e))
+        settings_mod.update({"unbrowse": {
+            "enabled": f.get("enabled") == "on",
+            "auto_learn": f.get("auto_learn") == "on",
+            "vault_enabled": f.get("vault_enabled") == "on",
+            "ask_owner_on_apply": f.get("ask_owner_on_apply") == "on",
+            "node_url": clean_url,
+        }})
+        return back("/accounts#unbrowse", msg="Unbrowse settings saved.")
+
+    @app.post("/accounts/unbrowse/connect")
+    def unbrowse_connect_agent():
+        rt = unbrowse_client.get_runtime(settings_mod.load())
+        try:
+            rt.connect_agent("JobHunt")
+        except Exception as e:
+            return back("/accounts#unbrowse", err=str(e))
+        return back("/accounts#unbrowse", msg=f"Connected JobHunt to Unbrowse (key stored in {secrets_store.keyring_label()}).")
+
+    @app.post("/accounts/unbrowse/token")
+    def unbrowse_save_token(agent_token: str = Form("")):
+        rt = unbrowse_client.get_runtime(settings_mod.load())
+        try:
+            rt.save_agent_token(agent_token)
+        except ValueError as e:
+            return back("/accounts#unbrowse", err=str(e))
+        return back("/accounts#unbrowse", msg=f"Unbrowse connection key saved in {secrets_store.keyring_label()}.")
+
+    @app.post("/accounts/unbrowse/token/delete")
+    def unbrowse_delete_token():
+        unbrowse_client.get_runtime(settings_mod.load()).clear_agent_token()
+        return back("/accounts#unbrowse", msg="Unbrowse connection key removed.")
+
+    @app.post("/accounts/unbrowse/session/import")
+    def unbrowse_import_session(host: str = Form(...)):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#sessions", err="Unbrowse isn't running locally.")
+        try:
+            res = vm.import_session(host)
+        except Exception as e:
+            return back("/accounts#sessions", err=f"Couldn't import session for {host}: {e}")
+        cnt = res.get("cookies") if isinstance(res, dict) else None
+        extra = f" ({cnt} cookies)" if isinstance(cnt, int) else ""
+        return back("/accounts#sessions", msg=f"Imported your browser session for {host}{extra}.")
+
+    @app.post("/accounts/unbrowse/session/forget")
+    def unbrowse_forget_session(host: str = Form(...)):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#sessions", err="Unbrowse isn't running locally.")
+        try:
+            vm.forget_session(host)
+        except Exception as e:
+            return back("/accounts#sessions", err=f"Couldn't clear session for {host}: {e}")
+        return back("/accounts#sessions", msg=f"Cleared Unbrowse session for {host}.")
+
+    @app.post("/accounts/unbrowse/signin")
+    def unbrowse_signin(url: str = Form(...), label: str = Form("")):
+        if urlparse(url).scheme not in ("http", "https"):
+            return back("/accounts#sessions", err="Invalid sign-in URL.")
+        subprocess.Popen([sys.executable, "-m", "jobhunt.login_browser", "--unbrowse", url, label], cwd=str(paths.APP_DIR))
+        return back("/accounts#sessions", msg=f"Opened {label or url} inside the Unbrowse window. Sign in there and hand it back.")
+
+    @app.post("/accounts/unbrowse/passkey")
+    def unbrowse_passkey_toggle(site: str = Form(...), never: str = Form("0")):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#vault", err="Unbrowse isn't running locally.")
+        try:
+            vm.set_passkey_never(site, never in ("1", "true", "on"))
+        except Exception as e:
+            return back("/accounts#vault", err=str(e))
+        return back("/accounts#vault", msg=f"Updated passkey preference for {site}.")
+
+    @app.post("/accounts/vault/add")
+    def vault_add_login(site: str = Form(...), account: str = Form(...), kind: str = Form("stored"),
+                        password: str = Form(""), totp_key: str = Form("")):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#vault", err="Unbrowse isn't running locally.")
+        try:
+            row = vm.add_login(site, account, kind=kind, password=password or None, totp_key=totp_key or None)
+        except Exception as e:
+            return back("/accounts#vault", err=str(e))
+        return back("/accounts#vault", msg=f"Saved login for {row.get('site', site)} in your encrypted Unbrowse vault.")
+
+    @app.post("/accounts/vault/totp")
+    def vault_set_totp(site: str = Form(...), account: str = Form(...), totp_key: str = Form(...)):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#vault", err="Unbrowse isn't running locally.")
+        try:
+            vm.set_totp(site, account, totp_key)
+        except Exception as e:
+            return back("/accounts#vault", err=str(e))
+        return back("/accounts#vault", msg=f"Saved 2-step authenticator key for {site}.")
+
+    @app.post("/accounts/vault/rotate")
+    def vault_rotate_login(site: str = Form(...), account: str = Form(...)):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#vault", err="Unbrowse isn't running locally.")
+        try:
+            vm.rotate_login(site, account)
+        except Exception as e:
+            return back("/accounts#vault", err=str(e))
+        return back("/accounts#vault", msg=f"Rotated generated password for {site}.")
+
+    @app.post("/accounts/vault/delete")
+    def vault_delete_login(site: str = Form(...), account: str = Form(...)):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#vault", err="Unbrowse isn't running locally.")
+        try:
+            vm.remove_login(site, account)
+        except Exception as e:
+            return back("/accounts#vault", err=str(e))
+        return back("/accounts#vault", msg=f"Removed vault login for {site}.")
+
+    @app.post("/accounts/vault/block")
+    def vault_toggle_block(site: str = Form(...), blocked: str = Form("1")):
+        s = settings_mod.load()
+        _, vm, _, _ = _unbrowse_ctx(s)
+        want = blocked in ("1", "true", "on")
+        try:
+            vm.set_site_blocked(site, want)
+        except ValueError as e:
+            return back("/accounts#vault", err=str(e))
+        return back("/accounts#vault", msg=f"{'Blocked' if want else 'Allowed'} JobHunt auto-fill on {site}.")
+
+    @app.post("/accounts/vault/import")
+    async def vault_import_csv(csv_file: UploadFile | None = File(None), csv_text: str = Form("")):
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#vault", err="Unbrowse isn't running locally.")
+        payload = csv_text
+        if csv_file is not None and csv_file.filename:
+            raw = await csv_file.read(vault_mod.MAX_CSV_BYTES + 1)
+            if len(raw) > vault_mod.MAX_CSV_BYTES:
+                return back("/accounts#vault", err="Export file is too large (max 10 MB).")
+            payload = raw.decode("utf-8-sig", errors="replace")
+        try:
+            res = vm.import_csv(payload)
+        except Exception as e:
+            return back("/accounts#vault", err=str(e))
+        parts = [f"{res['added']} added"]
+        if res["codes"]:
+            parts.append(f"{res['codes']} 2-step codes")
+        if res["known"]:
+            parts.append(f"{res['known']} already in vault")
+        if res["restored"]:
+            parts.append(f"{res['restored']} restored")
+        skipped_n = sum(x["count"] for x in res.get("skipped") or [])
+        if skipped_n:
+            parts.append(f"{skipped_n} skipped")
+        return back("/accounts#vault", msg="Password import finished: " + ", ".join(parts) + ".")
+
+    @app.post("/accounts/vault/migrate")
+    def vault_migrate_keyring():
+        s = settings_mod.load()
+        _, vm, _, conn = _unbrowse_ctx(s)
+        if not conn:
+            return back("/accounts#vault", err="Unbrowse isn't running locally.")
+        try:
+            res = vm.migrate_keyring_logins(s, remove_old=False)
+        except Exception as e:
+            return back("/accounts#vault", err=str(e))
+        return back("/accounts#vault", msg=f"Copied {res['migrated']} login(s) into Unbrowse vault ({res['skipped']} skipped).")
 
     @app.post("/accounts/apikey")
     def save_api_key(provider: str = Form(...), api_key: str = Form(""), next: str = Form("")):
@@ -920,7 +1231,7 @@ def create_app(port: int = 8765) -> FastAPI:
         if len(api_key) < 8:
             return back(dest, err="That doesn't look like an API key.")
         secrets_store.set_secret(secrets_store.api_key_name(provider), api_key)
-        return back(dest, msg="Key saved in Windows Credential Manager.")
+        return back(dest, msg=f"Key saved in {secrets_store.keyring_label()}.")
 
     @app.post("/accounts/apikey/delete")
     def delete_api_key(provider: str = Form(...)):
@@ -982,7 +1293,7 @@ def create_app(port: int = 8765) -> FastAPI:
             secrets_store.set_secret(secrets_store.login_secret_name(name, "username"), username.strip())
         if password:
             secrets_store.set_secret(secrets_store.login_secret_name(name, "password"), password)
-        return back("/accounts", msg=f"Login '{name}' saved (values are in Windows Credential Manager).")
+        return back("/accounts", msg=f"Login '{name}' saved (values are in {secrets_store.keyring_label()}).")
 
     @app.post("/accounts/logins/delete")
     def delete_login(name: str = Form(...)):
@@ -1090,7 +1401,13 @@ def create_app(port: int = 8765) -> FastAPI:
         s = settings_mod.load()
         ready = db.list_jobs("Ready")
         last_hunt = db.last_run("hunt")
-        return page(request, "hunt.html", sites=settings_mod.SITES, site_status=SITE_STATUS, ready=ready,
+        rt = unbrowse_client.get_runtime(s)
+        ub_status = rt.status()
+        ats = s.get("ats") or settings_mod.DEFAULT_ATS_BOARDS
+        ats_counts = {k: len(ats.get(k) or []) for k in ("greenhouse", "lever", "ashby")}
+        custom_sources = s.get("custom_sources") or []
+        return page(request, "hunt.html", sites=settings_mod.SITES, site_groups=settings_mod.SITE_GROUPS,
+                    site_status=SITE_STATUS, ready=ready,
                     needs_you=db.list_jobs("Needs you"), missing=hunt.readiness(s), ticked=hunt.suggested_sites(s),
                     practice_first=not s["hunt"].get("sites_chosen") and not db.practice_hunt_done(),
                     events=db.recent_events(150), last_hunt=last_hunt,
@@ -1098,7 +1415,8 @@ def create_app(port: int = 8765) -> FastAPI:
                     last_hunt_built=db.count_jobs(last_hunt["id"]) if last_hunt else 0,
                     site_stats=_site_stats(last_hunt), stat_names=hunt.SiteStats.NAMES,
                     floor=profile.salary_floor(), keywords=[k for k in s["scope"].get("keywords", []) if k.strip()],
-                    link_missing=fromlink.readiness(s))
+                    link_missing=fromlink.readiness(s), ub_status=ub_status,
+                    ats_counts=ats_counts, custom_sources=custom_sources)
 
     @app.post("/hunt/start")
     async def hunt_start(request: Request):

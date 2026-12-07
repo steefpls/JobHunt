@@ -50,4 +50,53 @@
   </div>
 </div>
 </form>
+
+<div class="card mt5" id="sources">
+  <h2>{{ icon("building-2") }} Direct company ATS boards &amp; custom Unbrowse sources</h2>
+  <p class="muted">Read open roles directly from companies' own Greenhouse, Lever, and Ashby job boards (one board slug per line or separated by commas — e.g. <code>stripe</code> for <code>boards.greenhouse.io/stripe</code>), or add any custom job board search URL for Unbrowse to learn automatically.</p>
+  <form method="post" action="/scope/sources">
+    <div class="grid three-cols">
+      <div>
+        <label for="f_ats_gh">Greenhouse slugs</label>
+        <textarea id="f_ats_gh" name="greenhouse" class="plain" style="min-height:110px">{{ (ats.greenhouse or [])|join("\n") }}</textarea>
+      </div>
+      <div>
+        <label for="f_ats_lv">Lever slugs</label>
+        <textarea id="f_ats_lv" name="lever" class="plain" style="min-height:110px">{{ (ats.lever or [])|join("\n") }}</textarea>
+      </div>
+      <div>
+        <label for="f_ats_ab">Ashby slugs</label>
+        <textarea id="f_ats_ab" name="ashby" class="plain" style="min-height:110px">{{ (ats.ashby or [])|join("\n") }}</textarea>
+      </div>
+    </div>
+    <div class="actions"><button class="btn primary">{{ icon("check") }}Save company boards</button></div>
+  </form>
+
+  <h3 class="mt4">Custom job board URLs (learned via Unbrowse)</h3>
+  <p class="hint mt0">Include optional placeholders <code>{query}</code> and <code>{location}</code> in the URL, then tick <b>Custom job boards (via Unbrowse)</b> on the Hunt page.</p>
+  {% if custom_sources %}
+  <div class="tablewrap"><table>
+    <thead><tr><th>Name</th><th>Search URL template</th><th></th></tr></thead>
+    <tbody>
+    {% for cs in custom_sources %}
+      <tr>
+        <td><b>{{ cs.name }}</b></td>
+        <td class="mono wrapurl">{{ cs.url }}</td>
+        <td class="right nowrap">
+          <form method="post" action="/scope/sources/custom/delete" class="inline">
+            <input type="hidden" name="index" value="{{ loop.index0 }}">
+            <button class="btn small danger">{{ icon("trash-2") }}Remove</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+  <form method="post" action="/scope/sources/custom/add" class="row" style="margin-top:10px" autocomplete="off">
+    <div style="flex:0 1 240px"><label for="cs_name">Board name</label><input type="text" id="cs_name" name="name" placeholder="Acme Careers"></div>
+    <div><label for="cs_url">Search URL</label><input type="url" id="cs_url" name="url" required placeholder="https://example.com/careers?q={query}&amp;location={location}"></div>
+    <div style="flex:0 0 auto"><button class="btn small primary">{{ icon("check") }}Add board</button></div>
+  </form>
+</div>
 {% endblock %}

@@ -93,12 +93,41 @@ def recognise(url: str, settings: dict) -> tuple[str, Listing]:
         if jk:
             return "indeed", Listing(source="indeed", url=f"https://{host if host.count('.') >= 2 else 'sg.indeed.com'}"
                                                           f"/viewjob?jk={jk}", title="")
+    if _on(host, "greenhouse.io"):
+        m = re.search(r"/([^/?#]+)/jobs/(\d+)", path)
+        if m:
+            slug, jid = m.group(1).lower(), m.group(2)
+            return "greenhouse", Listing(source="greenhouse", url=url.split("?")[0].split("#")[0], title="",
+                                         extra={"board": slug, "job_id": jid})
+    if _on(host, "lever.co"):
+        m = re.search(r"/([^/?#]+)/([0-9a-f-]{8,})", path, re.I)
+        if m:
+            return "lever", Listing(source="lever", url=f"https://jobs.lever.co/{m.group(1)}/{m.group(2)}", title="",
+                                    extra={"board": m.group(1).lower(), "job_id": m.group(2)})
+    if _on(host, "ashbyhq.com"):
+        m = re.search(r"/([^/?#]+)/([0-9a-f-]{8,})", path, re.I)
+        if m:
+            return "ashby", Listing(source="ashby", url=url.split("?")[0].split("#")[0], title="",
+                                    extra={"board": m.group(1).lower(), "job_id": m.group(2)})
+    if _on(host, "news.ycombinator.com") and path.rstrip("/") == "/item":
+        cid = next((v for v in query.get("id", []) if v.isdigit()), "")
+        if cid:
+            return "hn_hiring", Listing(source="hn_hiring", url=f"https://news.ycombinator.com/item?id={cid}",
+                                        title="", extra={"comment_id": cid})
+    for skey, spec in sites.SITE_REGISTRY.items():
+        if skey in ("demo", "mycareersfuture", "linkedin", "jobstreet", "indeed", "greenhouse", "lever", "ashby", "hn_hiring", "unbrowse_custom"):
+            continue
+        if any(_on(host, d) for d in (spec.get("domains") or ())):
+            return skey, Listing(source=skey, url=url.split("#")[0], title="")
     return "", Listing(source=host.removeprefix("www."), url=url, title="")
 
 
 def label(key: str) -> str:
-    return {"demo": "The practice board", "mycareersfuture": "MyCareersFuture", "linkedin": "LinkedIn",
-            "jobstreet": "JobStreet", "indeed": "Indeed"}.get(key, "That page")
+    if key == "demo":
+        return "The practice board"
+    if key in sites.SITE_REGISTRY:
+        return sites.SITE_REGISTRY[key]["label"]
+    return "That page"
 
 
 # ── reading the posting ───────────────────────────────────────────────
@@ -159,8 +188,13 @@ def read(ctx: SiteContext, key: str, listing: Listing, settings: dict) -> Postin
             if not company.public_address(listing.url):
                 raise LinkProblem("JobHunt only opens ordinary websites: not this PC, your home network, or an "
                                   "address it can't find. Check the link.")
-            html = ctx.get_html(listing.url, isolated=True, allow=lambda u: bool(company.public_address(u)))
-            p = page_posting(html, listing)
+            from . import extra_sites
+            ub_fn = getattr(ctx, "unbrowse_do", None)
+            ub = ub_fn("read job posting details", url=listing.url) if callable(ub_fn) else {}
+            p = extra_sites._posting_from_unbrowse_data(listing.source, listing, ub["data"]) if (ub.get("ok") and ub.get("data") is not None) else None
+            if p is None:
+                html = ctx.get_html(listing.url, isolated=True, allow=lambda u: bool(company.public_address(u)))
+                p = page_posting(html, listing)
     except LinkProblem:
         raise
     except SiteBlocked as e:
@@ -229,7 +263,8 @@ def run(task) -> str:
     task.get_llm()  # no AI key: say so before loading any page
     task.log(f"Building from a link: {listing.url}")
     browser = hunt.make_browser(headless=key != "indeed")  # Indeed turns away a browser without a window
-    ctx = SiteContext(browser, s["pacing"], task.stop_event, lambda m: task.log(m))
+    ctx = SiteContext(browser, s["pacing"], task.stop_event, lambda m: task.log(m),
+                      unbrowse_runtime=getattr(task, "unbrowse", None))
     try:
         if text:
             task.log("Using the job text you pasted (the page isn't loaded).")

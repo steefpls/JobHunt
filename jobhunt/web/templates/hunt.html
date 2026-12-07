@@ -49,6 +49,8 @@
           <span>{% if floor %}<b>${{ "{:,.0f}".format(floor) }} a month</b> <span class="muted">· jobs paying less are skipped</span>{% else %}<span class="muted">None saved: no job is skipped for its pay</span>{% endif %}</span></div>
         <div class="row"><span class="lbl">{{ icon("search", "sm") }}Keywords</span>
           <span class="kws">{% for k in keywords %}<span class="kwtag">{{ k }}</span>{% else %}<span class="muted">None saved yet</span>{% endfor %}</span></div>
+        <div class="row"><span class="lbl">{{ icon("sparkles", "sm") }}Unbrowse</span>
+          <span>{% if ub_status and ub_status.node_reachable and ub_status.agent_connected %}<span class="badge LoggedIn">Connected</span> <span class="muted">· direct API routes &amp; vault active</span>{% else %}<a href="/accounts#unbrowse" class="muted">Fallback browser (connect Unbrowse for faster routes &amp; vault)</a>{% endif %}</span></div>
         <a class="btn small ghost" href="/scope">{{ icon("sliders-horizontal") }}Change in Preferences</a>
       </div>
       <label for="jobsInput">How many packages to build</label>
@@ -63,13 +65,18 @@
         </div>
       </fieldset>
       <fieldset>
-        <legend>Sites</legend>
-        <div class="sitelist">
-        {% for key, label in sites.items() %}
-          <label class="check"><input type="checkbox" name="sites" value="{{ key }}" {{ 'checked' if key in ticked }}>
-            <span>{{ label }}{% if key == "demo" and practice_first %} <span class="pill">start here</span>{% endif %}<br><span class="hint">{{ site_status[key] }}</span></span></label>
-        {% endfor %}
+        <legend>Sites ({{ sites|length }} sources)</legend>
+        {% for group_name, keys in site_groups %}
+        <div class="sitegroup">
+          <div class="sitegroup-head"><b>{{ group_name }}</b>{% if group_name == "Direct Company ATS & Custom" %} · <a href="/scope#sources" class="hint">Configure boards</a>{% endif %}</div>
+          <div class="sitelist">
+          {% for key in keys if key in sites %}
+            <label class="check"><input type="checkbox" name="sites" value="{{ key }}" {{ 'checked' if key in ticked }}>
+              <span>{{ sites[key] }}{% if key == "demo" and practice_first %} <span class="pill">start here</span>{% endif %}{% if key in ats_counts %} <span class="pill">{{ ats_counts[key] }} boards</span>{% elif key == "unbrowse_custom" %} <span class="pill">{{ custom_sources|length }} URL{{ 's' if custom_sources|length != 1 }}</span>{% endif %}<br><span class="hint">{{ site_status[key] }}</span></span></label>
+          {% endfor %}
+          </div>
         </div>
+        {% endfor %}
       </fieldset>
       <div class="est" id="estimate" aria-live="polite"><span class="shimmer" style="display:block;height:12px;border-radius:6px;width:70%"></span></div>
       {% if missing %}
@@ -108,10 +115,10 @@
 
 <div class="card mt5" id="fromlink" style="max-width:760px">
   <h2>{{ icon("external-link") }}Build from a link</h2>
-  <p class="hint mt0">Found a job yourself? Paste its link: JobHunt reads that one posting and builds its package
+  <p class="hint mt0">Found a job yourself? Paste its link: JobHunt reads that one posting via Unbrowse (or its fallback browser) and builds its package
     (resume, cover letter, match report, company summary and market pay), with a fit check against your preferences.
-    Nothing is sent: it waits for you like any package. Works with JobStreet, LinkedIn, MyCareersFuture and Indeed
-    links, and most company careers pages.</p>
+    Nothing is sent: it waits for you like any package. Works with JobStreet, LinkedIn, MyCareersFuture, Indeed, Glints, NodeFlair,
+    Glassdoor, Wellfound, Greenhouse, Lever, Ashby, Remotive, RemoteOK, Hacker News, and virtually any company careers page.</p>
   <form method="post" action="/hunt/link" data-busy="Starting…">
     <label for="f_link">Job link</label>
     <input type="url" id="f_link" name="url" required placeholder="https://sg.jobstreet.com/job/12345678" autocomplete="off">

@@ -23,12 +23,63 @@ from . import paths
 # Checked live while logged out (2026-10-14): JobStreet's saved jobs go to login.seek.com and Indeed's
 # profile to secure.indeed.com/auth. (JobStreet's /profile is NOT one: logged out, it shows a sign-up page.)
 CHECKS = {
-    "linkedin": {"cookie": ("linkedin.com", "li_at")},
+    "linkedin": {"cookie": ("linkedin.com", "li_at"), "unbrowse_host": "linkedin.com"},
     "jobstreet": {"url": "https://sg.jobstreet.com/my-activity/saved-jobs", "login_hosts": ["login.seek.com"],
-                  "account_url": "https://sg.jobstreet.com/profile", "own_domains": ["jobstreet.com", "seek.com"]},
+                  "account_url": "https://sg.jobstreet.com/profile", "own_domains": ["jobstreet.com", "seek.com"],
+                  "unbrowse_host": "jobstreet.com"},
     "indeed": {"url": "https://profile.indeed.com/", "login_hosts": ["secure.indeed.com"],
-               "own_domains": ["indeed.com"], "needs_window": True},
+               "own_domains": ["indeed.com"], "needs_window": True, "unbrowse_host": "indeed.com"},
 }
+
+UNBROWSE_SESSION_HOSTS = {
+    "linkedin": "linkedin.com",
+    "jobstreet": "jobstreet.com",
+    "indeed": "indeed.com",
+    "glints": "glints.com",
+    "nodeflair": "nodeflair.com",
+    "fastjobs": "fastjobs.sg",
+    "foundit": "foundit.sg",
+    "efinancialcareers": "efinancialcareers.sg",
+    "glassdoor": "glassdoor.sg",
+    "wellfound": "wellfound.com",
+    "yc_jobs": "workatastartup.com",
+}
+
+
+def check_unbrowse_sessions(sites=None, runtime=None) -> dict:
+    """Check which job sites already have active cookie sessions inside the local Unbrowse node."""
+    from . import unbrowse_client, vault
+    rt = runtime if runtime is not None else unbrowse_client.get_runtime(timeout=10.0)
+    if not rt or not rt.enabled or not rt.is_reachable(timeout=1.0):
+        return {}
+    vm = vault.VaultManager(rt)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    out = {}
+    targets = list(sites) if sites else list(UNBROWSE_SESSION_HOSTS)
+    for key in targets:
+        host = UNBROWSE_SESSION_HOSTS.get(key)
+        if not host:
+            continue
+        sess = vm.session_for_host(host)
+        logins = vm.logins_for_host(host)
+        if sess and sess.get("cookies", 0) > 0:
+            acct = logins[0]["account"] if len(logins) == 1 else ""
+            out[key] = {
+                "state": "in",
+                "detail": f"via Unbrowse ({sess['cookies']} session cookies)",
+                "account": acct,
+                "via": "unbrowse",
+                "checked_at": stamp,
+            }
+        elif logins:
+            out[key] = {
+                "state": "out",
+                "detail": f"login saved in Unbrowse vault ({len(logins)}), no active session yet",
+                "account": "",
+                "via": "unbrowse",
+                "checked_at": stamp,
+            }
+    return out
 # needs_window: a browser without a window gets Indeed's robot flag on all of indeed.com, and the flag
 # stays in the profile, so later hunts would meet its human check (seen live 2026-10-15). With Indeed
 # to check, the browser opens as a minimized window for those few seconds.
@@ -169,6 +220,11 @@ def run(sites=None) -> dict:
     sites = [s for s in (sites or CHECKS) if s in CHECKS]
     results = load_status()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    ub_results = {}
+    try:
+        ub_results = check_unbrowse_sessions(sites)
+    except Exception:
+        ub_results = {}
     window = any(CHECKS[k].get("needs_window") for k in sites)
     prepare_profile(paths.browser_profile_dir())
     with sync_playwright() as pw:
@@ -177,10 +233,15 @@ def run(sites=None) -> dict:
             args=["--disable-blink-features=AutomationControlled", *(["--start-minimized"] if window else [])])
         try:
             for key in sites:
-                try:
-                    results[key] = check_site(ctx, key)
-                except Exception as e:
-                    results[key] = {"state": "unknown", "detail": f"check failed ({type(e).__name__})"}
+                if (ub_results.get(key) or {}).get("state") == "in":
+                    results[key] = ub_results[key]
+                else:
+                    try:
+                        results[key] = check_site(ctx, key)
+                    except Exception as e:
+                        results[key] = {"state": "unknown", "detail": f"check failed ({type(e).__name__})"}
+                    if results[key].get("state") != "in" and key in ub_results and ub_results[key].get("detail"):
+                        results[key]["detail"] = ub_results[key]["detail"]
                 results[key]["checked_at"] = stamp
                 save_status(results)  # after each site, so the page fills in as it goes
         finally:
